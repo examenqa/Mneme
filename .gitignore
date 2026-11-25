@@ -1,0 +1,18 @@
+# Local Android tooling, credentials, and artifacts
+/.toolchain/
+/.android/
+/.gradle-user-home/
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+.dev.vars
+.dev.vars.*
