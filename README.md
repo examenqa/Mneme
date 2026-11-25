@@ -1,6 +1,6 @@
 # Mneme
 
-Mneme is a private Android pilot for saving what you learn and practising recall. This repository contains the P0 decisions and setup. The Android app shell starts in MNE-4.
+Mneme is a private Android pilot for saving what you learn and practising recall. The development build opens on Capture and provides Library, Recall and Settings tabs. Settings shows the installed build version.
 
 - [Pilot brief](docs/pilot-brief.md)
 - [Architecture and operating limits](docs/architecture.md)
@@ -18,31 +18,47 @@ git status --short --branch
 
 The script checks for the decision documents and checkpoint, resolves their relative Markdown file links and checks staged and unstaged Git diffs for whitespace errors.
 
-## Android build setup for MNE-4
+## Android development build
 
-Use a local Windows Codex session at `C:\MyApps\Mneme`. The architecture pins the Gradle baseline and SDK. Use [OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/download) and the [Android command-line tools](https://developer.android.com/tools/sdkmanager). Configure the current PowerShell session to point to the local JDK and the installed Android SDK.
+The app ID is `com.mneme.android`. The initial development build is version `0.1.0` (version code `1`), with Android 12 / API 31 as the minimum. It compiles and targets API 36. The checked-in wrapper uses Gradle 9.1.0 and verifies the distribution SHA-256. AGP 9.0.1 uses built-in Kotlin 2.2.10 and the matching Compose compiler. Compose BOM 2026.01.01 resolves Compose UI 1.10.2 and Material 3 1.4.0. Activity Compose is pinned to 1.12.4. Use [OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/download), Android SDK Platform 36, Build Tools 36.0.0 and [Platform Tools](https://developer.android.com/tools/releases/platform-tools). [AGP compatibility](https://developer.android.com/build/releases/agp-9-0-0-release-notes) · [Gradle checksums](https://gradle.org/release-checksums/#v9.1.0)
+
+Configure the current PowerShell session from the checkout you want to build. The absolute paths to the main workspace's toolchain and signing directory also work from a clean checkout.
 
 ```powershell
-$env:JAVA_HOME = (Resolve-Path '.\.toolchain\jdk-17.0.21.1+2').Path
+$mnemeWorkspace = 'C:\MyApps\Mneme'
+$env:JAVA_HOME = Join-Path $mnemeWorkspace '.toolchain\jdk-17.0.21.1+2'
 $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+$env:ANDROID_USER_HOME = Join-Path $mnemeWorkspace '.android'
+$env:GRADLE_USER_HOME = Join-Path $mnemeWorkspace '.gradle-user-home'
+New-Item -ItemType Directory -Force -Path $env:ANDROID_USER_HOME, $env:GRADLE_USER_HOME | Out-Null
 $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 & (Join-Path $env:JAVA_HOME 'bin\java.exe') -version
-& (Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat') --version
-& $adb devices -l
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-The JDK path above is the portable copy prepared on this host. On another machine, point `JAVA_HOME` at its installed JDK 17. Use platform 36, Build Tools 36.0.0 and Platform Tools. The Gradle wrapper and the Android app module are MNE-4 deliverables. A clean build needs read access to Gradle distributions, Google Maven, Maven Central and the Gradle Plugin Portal, plus a writable Gradle cache. If the profile cache is read-only, set `$env:GRADLE_USER_HOME` to a writable local cache, such as `$PWD\.gradle-user-home`. Keep local paths and signing material out of Git.
+On another machine, set `JAVA_HOME` and `ANDROID_HOME` to its installed tools and use writable local Gradle and Android user directories. To verify a cold build from a clean checkout, use a fresh empty directory for `GRADLE_USER_HOME`. It needs access to Gradle distributions, Google Maven, Maven Central and the Gradle Plugin Portal. Keep `ANDROID_USER_HOME` pointing to the same private directory when building updates. Gradle's debug keystore there signs the APK. Retain it privately along with the original app ID for upgrades.
 
-After MNE-4 adds the wrapper and the `app` module, run the unit tests, lint and debug build from the repository root. Use USB debugging on an authorized Android 12+ phone or an Android emulator that has an installed system image and AVD. For a single connected target, the install and evidence commands are below. With multiple targets, select one explicitly with `adb -s <serial>`.
+The output is `app\build\outputs\apk\debug\app-debug.apk`. Verify the version, package, signing certificate and checksum before transfer.
 
 ```powershell
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-& $adb devices -l
-& $adb install -r .\app\build\outputs\apk\debug\app-debug.apk
-Get-FileHash -Algorithm SHA256 .\app\build\outputs\apk\debug\app-debug.apk
+$apk = (Resolve-Path '.\app\build\outputs\apk\debug\app-debug.apk').Path
+$buildTools = Join-Path $env:ANDROID_HOME 'build-tools\36.0.0'
+& (Join-Path $buildTools 'aapt2.exe') dump badging $apk
+& (Join-Path $buildTools 'apksigner.bat') verify --verbose --print-certs $apk
+Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 ```
 
-Open the installed app and exercise Capture, Library, Recall and Settings. Record outcomes, tested device or emulator, OS, APK version, SHA-256 and source commit. Use the same app ID and signing key for a data-preserving upgrade. Delivery uses a private APK. Later tickets cover app data, AI and the full phone acceptance checks.
+## Private phone check
+
+Connect one authorized Android 12+ device with USB debugging or use a configured emulator. Point `$apk` to the private APK from the [checkpoint](docs/checkpoint.md) if you are testing that exact build. With multiple targets, use `-s <serial>` on the install and launch commands. ADB must list the target as `device`.
+
+```powershell
+& $adb devices -l
+& $adb install -r $apk
+& $adb shell am start -W -n 'com.mneme.android/.MainActivity'
+```
+
+Check that Capture opens first, then select Library, Recall, Settings and Capture. Confirm each heading and selected tab, and check the version in Settings. Press Android Back from a secondary tab to return to Capture. At Capture, Back follows Android's normal behavior. Record the device model, Android version, APK SHA-256 and outcomes. Use the private artifact linked in the checkpoint to keep the tested build identifiable.
 
 ## Resume a ticket
 
