@@ -50,9 +50,12 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 
 ## Private phone check
 
-Connect one authorized Android 12+ device with USB debugging or use a configured emulator. Point `$apk` to the private APK from the [checkpoint](docs/checkpoint.md) if you are testing that exact build. With multiple targets, use `-s <serial>` on the install and launch commands. ADB must list the target as `device`.
+Connect one authorized Android 12+ device with USB debugging or use a configured emulator. The commands below use the private MNE-4 APK from the [checkpoint](docs/checkpoint.md). With multiple targets, use `-s <serial>` on the install and launch commands. ADB must list the target as `device`.
 
 ```powershell
+$adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
+$apk = 'C:\MyApps\Mneme\artifacts\mne-4\mneme-0.1.0-debug.apk'
+Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 & $adb devices -l
 & $adb install -r $apk
 & $adb shell am start -W -n 'com.mneme.android/.MainActivity'
