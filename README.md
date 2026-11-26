@@ -16,7 +16,7 @@ pwsh -NoProfile -File .\scripts\check-foundation.ps1
 git status --short --branch
 ```
 
-The script checks for the decision documents and checkpoint, resolves their relative Markdown file links and checks staged and unstaged Git diffs for whitespace errors.
+The script checks the README, decision documents and checkpoint, resolves their relative Markdown file links and checks staged and unstaged Git diffs for whitespace errors.
 
 ## Android development build
 
@@ -65,6 +65,6 @@ Check that Capture opens first, then select Library, Recall, Settings and Captur
 
 ## Resume a ticket
 
-Work in the Examen QA workspace, Mneme team and MNE issue queue. Read the delivery guide and the next ticket's dependencies. Start a task branch from the checkpoint, preserve existing changes, and use the repo's normal checks. Prefer Codebase Memory MCP for code discovery once the repository has code. For each completed ticket, record the commit, checks and results, unresolved blockers and next dependency-ready ticket. Link this evidence from Linear when marking the ticket Done.
+Start with the [Mneme agent instructions](AGENTS.md#mneme-specific-instructions) and the [current checkpoint](docs/checkpoint.md). Follow the [Linear delivery and completion rules](AGENTS.md#linear-delivery-and-completion) for selecting the next ticket and recording evidence. Read back the saved completion comment before moving an eligible ticket to Done.
 
-This repo is local to this computer. The checkpoint records runner availability and the approval needed for an external destination.
+The checkpoint records repository and runner availability. Follow the [external services rules](AGENTS.md#external-services) for hosting and remote execution approval.

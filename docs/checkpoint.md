@@ -17,7 +17,7 @@ The app opens on Capture. Library, Recall and Settings are reachable through fou
 | APK SHA-256 | `605168975ebf5f8801a15fe21242d9f8db8b5c88c5d7db3385ed18be8a3d7c6c` |
 | Debug signing certificate SHA-256 | `daf45c3441ad7d5bd78a3996306ef17f76d9fc3480aad6b277694177556b737d` |
 
-The private copy came from the clean checkout. Preserve the ignored `.android\debug.keystore` and use the same `ANDROID_USER_HOME` for upgrades. The commit containing this handoff can be resolved with `git log -1 --format=%H -- docs/checkpoint.md`.
+The private copy came from the clean checkout. Preserve the ignored `.android\debug.keystore` and use the same `ANDROID_USER_HOME` for upgrades. The original APK handoff is commit `1abf813af0332cce58bbb142f22519a98790a7f1`.
 
 ## Verification
 
@@ -33,14 +33,18 @@ The private copy came from the clean checkout. Preserve the ignored `.android\de
 
 MNE-4's clean build and artifact criteria are met. The ticket permits documenting coverage when a target is unavailable. For the later phone smoke test, connect and authorize an Android 12+ device and use the [private phone instructions](../README.md).
 
+## Workflow documentation handoff
+
+The [repository agent instructions](../AGENTS.md#mneme-specific-instructions) and README workflow were added on `codex/mne-5-agent-instructions`, based on the Android shell handoff above. Resolve the documentation commit with `git log -1 --format=%H codex/mne-5-agent-instructions -- AGENTS.md`. The previous APK and device coverage above remain the applicable Android evidence. The repository has no Git remote or configured cloud/CI runner.
+
 ## Next ticket
 
-[MNE-5](https://linear.app/examen-qa/issue/MNE-5/persist-concepts-questions-sources-and-review-history-safely) is the next dependency-ready ticket.
+[MNE-5](https://linear.app/examen-qa/issue/MNE-5/persist-concepts-questions-sources-and-review-history-safely) is the next dependency-ready implementation ticket. Follow the [canonical Linear workflow](../AGENTS.md#linear-delivery-and-completion).
 
 ```text
-Work on MNE-5 only in Examen QA's Mneme team. Open C:\MyApps\Mneme and branch from mne-4-android-shell. Read README.md, docs/checkpoint.md, docs/architecture.md, the delivery guide and MNE-5. Preserve existing work and the com.mneme.android app ID and development signing identity.
+Work on MNE-5 only in Examen QA's Mneme team. Open C:\MyApps\Mneme and inspect the live branch, working tree and MNE-5 dependencies. Read AGENTS.md, this checkpoint, README.md, the pilot brief, the architecture and the Linear delivery guide. Start the implementation branch from the verified documentation handoff and preserve existing work.
 
 Implement Room persistence for concepts, original captures and unfinished drafts, optional sources, concept revisions, individually scheduled questions, review history and settings. Use transactions and explicit schema versions. Preserve history for wording edits and make the scheduling choice explicit when a question changes what it tests. Verify restart recovery, interrupted or failed writes, duplicate prevention and migration with focused tests. Record media retention and actual device coverage.
 
-Run the documented app checks, update MNE-5 in Linear with evidence, commit and refresh the checkpoint. Stop before MNE-6.
+Run the documented app checks, commit and refresh the checkpoint. Follow AGENTS.md for posting and verifying the Linear completion comment before marking MNE-5 Done. Stop before MNE-6.
 ```
