@@ -21,7 +21,7 @@ Room over app-private SQLite is the source of truth. Compose reads observable st
 | --- | --- |
 | Capture, source and draft | Store the original typed input or first final transcript separately from the editable capture. Source records retain the user's title, link or locator as supplied. Save progress before an external request. Deleting an abandoned draft discards its unreferenced capture and source records. |
 | Concept and revisions | A concept has a current revision, category state and tags. Revisions preserve previous text and source links. Approval and undo append revisions with an expected base revision ID so stale proposals cannot overwrite newer work. |
-| Question and schedule | Each question has a concept ID, stable question ID, text revision, status and independent due state. Wording changes retain question identity. Changed learning targets create new questions and retire old ones. |
+| Question and schedule | Each question has a concept ID, stable question ID, text revision, status and independent due state. Wording changes retain question identity and schedule. A changed learning target requires a new question with an explicit initial due state and a choice about retiring the original. Retirement preserves its history. |
 | Review events, sessions and preferences | Record the actual rating, hint flag, revision ID, timestamp, policy version and resulting schedule. Persist session cursor and any retry. Use an event ID with a uniqueness constraint so a retried write cannot double-rate. |
 
 Commit approval, source links and question changes atomically. Store the review event and corresponding due-state change in one transaction. Archive hides content and pauses eligibility while retaining history. A confirmed permanent delete removes the selected records and their histories transactionally while keeping records still referenced by other concepts. Save normal due dates as local calendar dates and short retry deadlines as instants. The latest approved local record controls each view.
@@ -33,6 +33,8 @@ Saved notes, typed capture, manual approval, search, backups and recall work off
 ## Speech and retention
 
 Use the on-device Android `SpeechRecognizer` with foreground microphone permission. Check availability at runtime and handle missing language support or recognizer errors. Stop each attempt at 60 seconds and tear down recognition on cancel, backgrounding or timeout. Persist any recoverable partial as draft text, mark it incomplete and keep the first final transcript as source when available. Offer typed entry on denial, interruption or unavailable on-device speech. The app creates no recording file and sends no audio to the AI service. Verify this path on the target phone before pilot acceptance. If the target phone lacks support, evaluate a separately disclosed and explicitly enabled transcription fallback at MNE-8. [SpeechRecognizer API](https://developer.android.com/reference/android/speech/SpeechRecognizer)
+
+Room schema v1 stores text and source metadata. An unfinished speech draft can hold partial text while its original transcript is absent. The first final transcript can be set once. Discarding a draft removes its unreferenced original capture and source, while approved revisions retain their linked data. The database contains no audio files or buffers and is excluded from Android cloud backup and device transfer. Speech input and portable backup remain in their respective tickets.
 
 ## Optional live AI
 
