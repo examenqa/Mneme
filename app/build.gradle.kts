@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application") version "9.0.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.2.10"
     id("com.google.devtools.ksp") version "2.3.6"
     id("androidx.room") version "2.8.5"
 }
@@ -13,8 +14,8 @@ android {
         applicationId = "com.mneme.android"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     buildFeatures {
@@ -30,6 +31,8 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }
+
+    sourceSets["test"].resources.directories.add("schemas")
 }
 
 room {
@@ -42,7 +45,10 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.10.0")
     implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.work:work-runtime:2.11.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     ksp("androidx.room:room-compiler:2.8.5")
 
     testImplementation("junit:junit:4.13.2")

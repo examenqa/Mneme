@@ -1,10 +1,13 @@
 package com.mneme.android.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
+@Serializable
 @Entity(tableName = "sources")
 data class SourceEntity(
     @PrimaryKey val id: String,
@@ -13,6 +16,7 @@ data class SourceEntity(
     val locator: String?,
 )
 
+@Serializable
 @Entity(tableName = "captures")
 data class CaptureEntity(
     @PrimaryKey val id: String,
@@ -21,6 +25,7 @@ data class CaptureEntity(
     val createdAt: Long,
 )
 
+@Serializable
 @Entity(
     tableName = "drafts",
     foreignKeys = [
@@ -39,6 +44,7 @@ data class DraftEntity(
     val version: Long = 0,
 )
 
+@Serializable
 @Entity(
     tableName = "draft_questions",
     primaryKeys = ["draftId", "position"],
@@ -58,12 +64,30 @@ data class DraftQuestionEntity(
     val answer: String,
 )
 
+@Serializable
 @Entity(tableName = "concepts")
 data class ConceptEntity(
     @PrimaryKey val id: String,
     val createdAt: Long,
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val referenceOnly: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val libraryVersion: Long = 0,
 )
 
+@Serializable
+@Entity(
+    tableName = "concept_tags",
+    primaryKeys = ["conceptId", "name"],
+    foreignKeys = [
+        ForeignKey(entity = ConceptEntity::class, parentColumns = ["id"], childColumns = ["conceptId"]),
+    ],
+)
+data class ConceptTagEntity(
+    val conceptId: String,
+    val name: String,
+)
+
+@Serializable
 @Entity(
     tableName = "concept_revisions",
     foreignKeys = [
@@ -82,6 +106,7 @@ data class ConceptRevisionEntity(
     val createdAt: Long,
 )
 
+@Serializable
 @Entity(
     tableName = "revision_sources",
     primaryKeys = ["revisionId", "sourceId"],
@@ -100,6 +125,7 @@ data class RevisionSourceEntity(
     val sourceId: String,
 )
 
+@Serializable
 @Entity(
     tableName = "questions",
     foreignKeys = [
@@ -114,6 +140,7 @@ data class QuestionEntity(
     val retired: Boolean = false,
 )
 
+@Serializable
 @Entity(
     tableName = "question_revisions",
     foreignKeys = [
@@ -140,6 +167,7 @@ data class QuestionRevisionEntity(
     val createdAt: Long,
 )
 
+@Serializable
 @Entity(
     tableName = "question_schedules",
     foreignKeys = [
@@ -155,6 +183,7 @@ data class QuestionScheduleEntity(
     val version: Long = 0,
 )
 
+@Serializable
 @Entity(
     tableName = "review_events",
     foreignKeys = [
@@ -189,6 +218,7 @@ data class ReviewEventEntity(
     val sessionVersion: Long?,
 )
 
+@Serializable
 @Entity(tableName = "review_sessions")
 data class ReviewSessionEntity(
     @PrimaryKey val id: String,
@@ -196,6 +226,7 @@ data class ReviewSessionEntity(
     val version: Long = 0,
 )
 
+@Serializable
 @Entity(
     tableName = "review_session_questions",
     primaryKeys = ["sessionId", "position"],
@@ -215,6 +246,7 @@ data class ReviewSessionQuestionEntity(
     val questionId: String,
 )
 
+@Serializable
 @Entity(tableName = "settings")
 data class SettingEntity(
     @PrimaryKey val key: String,

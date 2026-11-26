@@ -5,9 +5,9 @@
     <string name="library">Library</string>
     <string name="recall">Recall</string>
     <string name="settings">Settings</string>
-    <string name="capture_empty">This early build lets you preview the four tabs. Learning capture will be available in a later build.</string>
+    <string name="capture_empty">Learning capture will be available in a later build.</string>
     <string name="library_empty">Your library is empty. Saved concepts and their sources will appear here once local storage is available.</string>
-    <string name="recall_empty">No questions are due. Recall practice will appear here once questions can be saved and scheduled.</string>
+    <string name="recall_empty">Recall practice will be available in a later build.</string>
     <string name="settings_empty">Preferences and reminders will be available in a later build.</string>
     <string name="build_version">Version %1$s (%2$d)</string>
 </resources>

@@ -5,6 +5,12 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 
+private const val REVIEW_ELIGIBILITY = """
+    FROM questions
+    INNER JOIN concepts ON concepts.id = questions.conceptId
+    WHERE questions.retired = 0 AND concepts.archived = 0 AND concepts.referenceOnly = 0
+"""
+
 @Dao
 interface LearningDao {
     @Insert
@@ -80,6 +86,39 @@ interface LearningDao {
     @Query("SELECT * FROM concepts ORDER BY createdAt, id")
     suspend fun concepts(): List<ConceptEntity>
 
+    @Update
+    suspend fun updateConcept(row: ConceptEntity): Int
+
+    @Query("SELECT * FROM concepts WHERE archived = :archived")
+    suspend fun libraryConcepts(archived: Boolean): List<ConceptEntity>
+
+    @Query("""
+        SELECT revisions.* FROM concept_revisions AS revisions
+        INNER JOIN concepts ON concepts.id = revisions.conceptId
+        WHERE concepts.archived = :archived AND revisions.id = (
+            SELECT id FROM concept_revisions
+            WHERE conceptId = concepts.id ORDER BY revisionNumber DESC LIMIT 1
+        )
+        ORDER BY revisions.createdAt DESC, revisions.conceptId
+    """)
+    suspend fun libraryRevisions(archived: Boolean): List<ConceptRevisionEntity>
+
+    @Query("""
+        SELECT concept_tags.* FROM concept_tags
+        INNER JOIN concepts ON concepts.id = concept_tags.conceptId
+        WHERE concepts.archived = :archived ORDER BY concept_tags.name
+    """)
+    suspend fun libraryTags(archived: Boolean): List<ConceptTagEntity>
+
+    @Query("SELECT * FROM concept_tags WHERE conceptId = :conceptId ORDER BY name")
+    suspend fun conceptTags(conceptId: String): List<ConceptTagEntity>
+
+    @Insert
+    suspend fun insertConceptTags(tags: List<ConceptTagEntity>)
+
+    @Query("DELETE FROM concept_tags WHERE conceptId = :conceptId")
+    suspend fun deleteConceptTags(conceptId: String)
+
     @Query("SELECT * FROM concept_revisions WHERE id = :id")
     suspend fun getConceptRevision(id: String): ConceptRevisionEntity?
 
@@ -123,6 +162,12 @@ interface LearningDao {
 
     @Query("SELECT * FROM questions WHERE conceptId = :conceptId ORDER BY createdAt, id")
     suspend fun conceptQuestions(conceptId: String): List<QuestionEntity>
+
+    @Query("SELECT questions.id $REVIEW_ELIGIBILITY ORDER BY questions.createdAt, questions.id")
+    suspend fun eligibleQuestionIds(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 $REVIEW_ELIGIBILITY AND questions.id = :questionId)")
+    suspend fun isReviewEligible(questionId: String): Boolean
 
     @Query("SELECT * FROM question_schedules WHERE questionId = :id")
     suspend fun getSchedule(id: String): QuestionScheduleEntity?

@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,25 +39,47 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.mneme.android.backup.BackupSettings
+import com.mneme.android.backup.BackupViewModel
+import com.mneme.android.library.LibraryScreen
+import com.mneme.android.library.LibraryViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val app = application as MnemeApplication
+        val models = ViewModelProvider(this, viewModelFactory {
+            initializer { LibraryViewModel(app.libraryRepository) }
+            initializer { BackupViewModel(app.backupRepository) }
+        })
+        val library = models[LibraryViewModel::class.java]
+        val backup = models[BackupViewModel::class.java]
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                MnemeShell()
+                MnemeShell(library, backup)
             }
         }
     }
 }
 
 @Composable
-private fun MnemeShell() {
+private fun MnemeShell(library: LibraryViewModel, backup: BackupViewModel) {
     var destination by rememberSaveable { mutableStateOf(ShellDestination.start) }
     val backTarget = destination.backTarget
+    val replacingLibrary = backup.state.libraryReplaced ||
+        (backup.state.preview != null && backup.state.busy != null)
     BackHandler(enabled = backTarget != null) {
-        backTarget?.let { destination = it }
+        if (!replacingLibrary) backTarget?.let { destination = it }
+    }
+    LaunchedEffect(backup.state.libraryReplaced) {
+        if (backup.state.libraryReplaced) {
+            library.onLibraryReplaced()
+            backup.acknowledgeReplacement()
+        }
     }
 
     Scaffold(
@@ -66,6 +89,7 @@ private fun MnemeShell() {
                     NavigationBarItem(
                         selected = tab == destination,
                         onClick = { destination = tab },
+                        enabled = !library.state.working && !replacingLibrary,
                         icon = {
                             Icon(painterResource(tab.icon), contentDescription = null)
                         },
@@ -79,14 +103,25 @@ private fun MnemeShell() {
     ) { insets ->
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             key(destination) {
-                DestinationContent(destination)
+                when (destination) {
+                    ShellDestination.LIBRARY -> LibraryScreen(
+                        library,
+                        Modifier.widthIn(max = 560.dp).fillMaxSize(),
+                    )
+                    else -> DestinationContent(
+                        destination,
+                        settingsContent = {
+                            BackupSettings(backup, hasOpenEditor = library.state.editor != null)
+                        },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DestinationContent(destination: ShellDestination) {
+private fun DestinationContent(destination: ShellDestination, settingsContent: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .widthIn(max = 560.dp)
@@ -109,12 +144,14 @@ private fun DestinationContent(destination: ShellDestination) {
                 ),
                 style = MaterialTheme.typography.titleMedium,
             )
+            settingsContent()
+        } else {
+            Text(
+                text = stringResource(destination.description),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Text(
-            text = stringResource(destination.description),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

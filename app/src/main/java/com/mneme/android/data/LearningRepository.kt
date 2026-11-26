@@ -54,13 +54,10 @@ class LearningRepository(private val database: MnemeDatabase) {
 
     suspend fun conceptQuestions(conceptId: String): List<QuestionEntity> = dao.conceptQuestions(conceptId)
 
+    suspend fun eligibleQuestionIds(): List<String> = dao.eligibleQuestionIds()
+
     suspend fun loadQuestion(id: String): QuestionSnapshot? = database.withTransaction {
-        val question = dao.getQuestion(id) ?: return@withTransaction null
-        QuestionSnapshot(
-            question,
-            checkNotNull(dao.currentQuestionRevision(id)),
-            checkNotNull(dao.getSchedule(id)),
-        )
+        dao.getQuestion(id)?.let { loadQuestion(it) }
     }
 
     suspend fun questionRevisions(questionId: String): List<QuestionRevisionEntity> = dao.questionRevisions(questionId)
@@ -167,15 +164,7 @@ class LearningRepository(private val database: MnemeDatabase) {
                 }
                 is QuestionChange.EditWording -> {
                     require(editedQuestions.add(change.questionId))
-                    activeQuestion(revision.conceptId, change.questionId)
-                    val prior = checkNotNull(dao.currentQuestionRevision(change.questionId))
-                    require(change.prompt.isNotBlank() && change.answer.isNotBlank())
-                    dao.insertQuestionRevision(
-                        QuestionRevisionEntity(
-                            change.revisionId, change.questionId, prior.revisionNumber + 1,
-                            revision.id, change.prompt, change.answer, revision.createdAt,
-                        ),
-                    )
+                    editQuestionWording(revision, change)
                 }
                 is QuestionChange.ReplaceTarget -> {
                     require(editedQuestions.add(change.originalQuestionId))
@@ -201,10 +190,10 @@ class LearningRepository(private val database: MnemeDatabase) {
             return@withTransaction WriteResult.ALREADY_APPLIED
         }
 
-        val question = dao.getQuestion(review.questionId)
+        if (!dao.isReviewEligible(review.questionId)) return@withTransaction WriteResult.STALE
         val currentRevision = dao.currentQuestionRevision(review.questionId)
         val schedule = dao.getSchedule(review.questionId)
-        if (question == null || question.retired || currentRevision?.id != review.expectedQuestionRevisionId ||
+        if (currentRevision?.id != review.expectedQuestionRevisionId ||
             schedule?.version != review.expectedScheduleVersion
         ) {
             return@withTransaction WriteResult.STALE
@@ -216,7 +205,7 @@ class LearningRepository(private val database: MnemeDatabase) {
         } else {
             val session = dao.getSession(advance.sessionId) ?: return@withTransaction WriteResult.STALE
             if (session.version != advance.expectedVersion ||
-                dao.sessionQuestions(session.id).getOrNull(session.cursor)?.questionId != question.id
+                dao.sessionQuestions(session.id).getOrNull(session.cursor)?.questionId != review.questionId
             ) {
                 return@withTransaction WriteResult.STALE
             }
@@ -240,6 +229,9 @@ class LearningRepository(private val database: MnemeDatabase) {
     suspend fun startSession(id: String, questionIds: List<String>) {
         require(questionIds.isNotEmpty())
         database.withTransaction {
+            require(questionIds.toSet().all { dao.isReviewEligible(it) }) {
+                "The session includes a question that is unavailable for review."
+            }
             dao.insertSession(ReviewSessionEntity(id))
             dao.insertReviewSessionQuestions(questionIds.mapIndexed { index, questionId ->
                 ReviewSessionQuestionEntity(id, index, questionId)
@@ -269,11 +261,38 @@ class LearningRepository(private val database: MnemeDatabase) {
             WriteResult.APPLIED
         }
 
-    private suspend fun loadRevision(revision: ConceptRevisionEntity) = ConceptRevisionSnapshot(
+    internal suspend fun loadRevision(revision: ConceptRevisionEntity) = ConceptRevisionSnapshot(
         revision,
         checkNotNull(dao.getCapture(revision.captureId)),
         dao.revisionSources(revision.id).map { checkNotNull(dao.getSource(it.sourceId)) },
     )
+
+    internal suspend fun loadQuestion(question: QuestionEntity) = QuestionSnapshot(
+        question,
+        checkNotNull(dao.currentQuestionRevision(question.id)),
+        checkNotNull(dao.getSchedule(question.id)),
+    )
+
+    internal suspend fun editQuestionWording(
+        revision: ConceptRevisionEntity,
+        change: QuestionChange.EditWording,
+    ) {
+        activeQuestion(revision.conceptId, change.questionId)
+        val prior = checkNotNull(dao.currentQuestionRevision(change.questionId))
+        require(change.prompt.isNotBlank() && change.answer.isNotBlank()) {
+            "Enter both the question and its answer."
+        }
+        require(isValidLearningText(change.prompt, MAX_LEARNING_TITLE_LENGTH) &&
+            isValidLearningText(change.answer, MAX_LEARNING_ANSWER_LENGTH)) {
+            "The question or answer is too long or contains an unsupported character."
+        }
+        dao.insertQuestionRevision(
+            QuestionRevisionEntity(
+                change.revisionId, change.questionId, prior.revisionNumber + 1,
+                revision.id, change.prompt, change.answer, revision.createdAt,
+            ),
+        )
+    }
 
     private suspend fun storeSource(source: SourceEntity) {
         val current = dao.getSource(source.id)

@@ -293,10 +293,10 @@ class LearningPersistenceTest {
     }
 
     @Test
-    fun firstSchemaIsVersionOneAndValidatesOnReopen() = runBlocking {
+    fun currentSchemaIsVersionTwoAndValidatesOnReopen() = runBlocking {
         withContext(Dispatchers.IO) {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(1, sqlite.version)
+            assertEquals(2, sqlite.version)
             sqlite.query("PRAGMA foreign_keys").use { result ->
                 assertTrue(result.moveToFirst())
                 assertEquals(1, result.getInt(0))
@@ -312,7 +312,7 @@ class LearningPersistenceTest {
 
         withContext(Dispatchers.IO) {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(1, sqlite.version)
+            assertEquals(2, sqlite.version)
             sqlite.query("PRAGMA quick_check").use { result ->
                 assertTrue(result.moveToFirst())
                 assertEquals("ok", result.getString(0))
@@ -327,7 +327,7 @@ class LearningPersistenceTest {
     @Test
     fun unsupportedFutureVersionLeavesExistingDataIntact() = runBlocking {
         val saved = createDraft("saved-on-newer-version")
-        execSql("PRAGMA user_version = 2")
+        execSql("PRAGMA user_version = 3")
         reopenDatabase()
 
         withContext(Dispatchers.IO) {
@@ -338,7 +338,7 @@ class LearningPersistenceTest {
             database.close()
             val path = context.getDatabasePath(TEST_DATABASE).absolutePath
             SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY).use { sqlite ->
-                assertEquals(2, sqlite.version)
+                assertEquals(3, sqlite.version)
                 sqlite.rawQuery("SELECT text FROM drafts WHERE id = ?", arrayOf(saved.id)).use { result ->
                     assertTrue(result.moveToFirst())
                     assertEquals(saved.text, result.getString(0))

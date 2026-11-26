@@ -1,6 +1,6 @@
 # Mneme
 
-Mneme is a private Android pilot for saving what you learn and practising recall. The development build opens on Capture and provides Library, Recall and Settings tabs. Settings shows the installed build version. Room stores learning data locally for the upcoming capture, library and recall features.
+Mneme is a private Android pilot for saving what you learn and practising recall. The development build opens on Capture. The Library tab opens saved notes, with search, tags, editing, revision history and archive controls. Settings shows the installed version and provides portable backup and restore. Capture and Recall open their shell tabs until their implementations land.
 
 - [Pilot brief](docs/pilot-brief.md)
 - [Architecture and operating limits](docs/architecture.md)
@@ -20,9 +20,9 @@ The script checks the README, decision documents and checkpoint, resolves their 
 
 ## Android development build
 
-The app ID is `com.mneme.android`. The current development build is version `0.2.0` (version code `2`), with Android 12 / API 31 as the minimum. It compiles and targets API 36. The checked-in wrapper uses Gradle 9.1.0 and verifies the distribution SHA-256. AGP 9.0.1 uses built-in Kotlin 2.2.10 and the matching Compose compiler. Compose BOM 2026.01.01 resolves Compose UI 1.10.2 and Material 3 1.4.0. Activity Compose is pinned to 1.12.4. Use [OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/download), Android SDK Platform 36, Build Tools 36.0.0 and [Platform Tools](https://developer.android.com/tools/releases/platform-tools). [AGP compatibility](https://developer.android.com/build/releases/agp-9-0-0-release-notes) · [Gradle checksums](https://gradle.org/release-checksums/#v9.1.0)
+The app ID is `com.mneme.android`. The current development build is version `0.3.0` (version code `3`), with Android 12 / API 31 as the minimum. It compiles and targets API 36. The checked-in wrapper uses Gradle 9.1.0 and verifies the distribution SHA-256. AGP 9.0.1 uses built-in Kotlin 2.2.10 and the matching Compose and serialization plugins. Compose BOM 2026.01.01 resolves Compose UI 1.10.2 and Material 3 1.4.0. Activity Compose is pinned to 1.12.4. Use [OpenJDK 17](https://learn.microsoft.com/en-us/java/openjdk/download), Android SDK Platform 36, Build Tools 36.0.0 and [Platform Tools](https://developer.android.com/tools/releases/platform-tools). [AGP compatibility](https://developer.android.com/build/releases/agp-9-0-0-release-notes) · [Gradle checksums](https://gradle.org/release-checksums/#v9.1.0)
 
-Room 2.8.5 with KSP 2.3.6 exports database schemas to [app/schemas](app/schemas/com.mneme.android.data.MnemeDatabase/1.json). The persistence tests run on the host with Robolectric 4.16.1, Android API 34 and native SQLite. To run just those tests, use `.\gradlew.bat testDebugUnitTest --tests 'com.mneme.android.data.LearningPersistenceTest'`. The first test run downloads the Robolectric Android runtime from Maven Central.
+Room 2.8.5 with KSP 2.3.6 exports database schemas [v1](app/schemas/com.mneme.android.data.MnemeDatabase/1.json) and [v2](app/schemas/com.mneme.android.data.MnemeDatabase/2.json). The persistence and replacement tests use on-disk native SQLite with Robolectric 4.16.1 and Android API 34 on the host. The first test run downloads the Robolectric Android runtime from Maven Central.
 
 Configure the current PowerShell session from the checkout you want to build. The absolute paths to the main workspace's toolchain and signing directory also work from a clean checkout.
 
@@ -52,11 +52,11 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 
 ## Private phone check
 
-Connect one authorized Android 12+ device with USB debugging or use a configured emulator. The commands below use the private MNE-5 APK from the [checkpoint](docs/checkpoint.md). With multiple targets, use `-s <serial>` on the install and launch commands. ADB must list the target as `device`.
+Connect one authorized Android 12+ device with USB debugging or use a configured emulator. The commands below use the private MNE-6 APK from the [checkpoint](docs/checkpoint.md). With multiple targets, use `-s <serial>` on the install and launch commands. ADB must list the target as `device`.
 
 ```powershell
 $adb = Join-Path $env:LOCALAPPDATA 'Android\Sdk\platform-tools\adb.exe'
-$apk = 'C:\MyApps\Mneme\artifacts\mne-5\mneme-0.2.0-debug.apk'
+$apk = 'C:\MyApps\Mneme\artifacts\mne-6\mneme-0.3.0-debug.apk'
 Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 & $adb devices -l
 & $adb install -r $apk
@@ -64,6 +64,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $apk
 ```
 
 Check that Capture opens first, then select Library, Recall, Settings and Capture. Confirm each heading and selected tab, and check the version in Settings. Press Android Back from a secondary tab to return to Capture. At Capture, Back follows Android's normal behavior. Record the device model, Android version, APK SHA-256 and outcomes. Use the private artifact linked in the checkpoint to keep the tested build identifiable.
+
+A fresh installation shows an empty Library tab. To check backup and restore on a disposable test installation, open **Settings → Backup and restore**. Use the Android picker to export or select a private Mneme JSON file. The file contains readable personal learning data. Check the preview before replacing the test library, and remove the private recovery copy after checking the restored data.
 
 ## Resume a ticket
 
