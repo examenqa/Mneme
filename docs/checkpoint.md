@@ -1,75 +1,60 @@
-# Mneme MNE-8 checkpoint
+# Mneme MNE-9 checkpoint
 
-Recorded 26 November 2026 for [MNE-8](https://linear.app/examen-qa/issue/MNE-8/add-spoken-capture-with-editable-transcription-and-fallback).
-Repository `C:\MyApps\Mneme`, branch `codex/mne-8-on-device-speech`, based on the
-MNE-7 handoff `b982154012880d9460d4f651943c65ae18977179`. The repository has no
-Git remote or configured cloud/CI runner.
+Recorded 26 November 2026 for [MNE-9](https://linear.app/examen-qa/issue/MNE-9/generate-concise-concept-notes-and-recall-questions-through-a-secure).
+Repository `C:\MyApps\Mneme`, branch `codex/mne-9-editable-ai-proposals`, based on
+the MNE-8 handoff `46dd6188194d0c90379ea218eaad3fd0cf5f80c4`.
+Local implementation is complete. **MNE-9 remains open for authorized live verification.**
+The Worker live gate and the private APK's proposal endpoint are disabled.
 
 ## Delivered behavior
 
-- **New spoken draft** starts a separate draft. The learner initiates the
-  microphone permission request and can still type after denying it or when
-  recognition or the language model is unavailable. Mneme uses the device locale
-  and Android's dedicated on-device recognizer. It creates no audio files and
-  uploads no audio. [Speech architecture](architecture.md#speech-and-retention)
-- Listening is limited to 60 seconds. Stop and Android's speech endpoint move
-  to transcription with a final-result wait of up to five seconds within the
-  attempt deadline. Cancel, backgrounding, errors and timeouts release the
-  recognizer. Mneme never restarts an attempt automatically.
-- Received partials are saved as editable incomplete drafts. A first final
-  transcript is stored separately from corrections and approval. Late callbacks
-  and stale writes cannot replace newer text or revive a draft. On storage failure
-  the pending transcript can be copied, retried or explicitly discarded while
-  earlier saved text is kept.
-- Typed capture retains the first-preview rule for its original. Manual note
-  and question approval still uses the existing transaction. Room schema v2 and
-  portable JSON format v1 are unchanged. No external service was provisioned.
+- In Capture preview, the learner reviews and authorizes the exact selected text.
+  Android checks the versioned reply, matches evidence quotes against that selection
+  and presents the core, added explanation, possible contradictions and questions.
+  Applying a proposal writes the editable draft. Library approval is a separate action.
+- Manual capture and approval still work offline. Save, cancellation and stale-response
+  guards retain the draft. The Worker can authorize one explicit retry after a confirmed
+  temporary failure. A timeout or unknown outcome does not authorize a retry.
+  Typed and speech originals, Room schema v2 and portable backup v1 are unchanged.
+- The Worker authenticates the installation before reading the request, reserves the full
+  count-and-generation allowance in one SQLite Durable Object, and validates
+  bounded provider input, response, usage and evidence. It uses the direct Responses
+  API, avoids provider tools and link fetching, and retains quota metadata only. The
+  Android enrollment code is encrypted with Android Keystore and kept outside backup.
+  See the [AI architecture](architecture.md#optional-live-ai).
 
 ## Verification
 
 | Check | Result |
 | --- | --- |
-| Foundation | `pwsh -NoProfile -File .\scripts\check-foundation.ps1`, local document links and Git whitespace checks passed. |
-| Android build | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug --console=plain` passed. Lint reported 0 errors and 10 dependency-update warnings. |
-| Host tests | 60 passed with zero failures, errors or skips. MNE-8 added 11 session tests with fake callbacks, 5 on-disk native SQLite persistence tests and 3 capture ViewModel tests. |
-| Recovery and provenance | Host cases exercised permission/availability outcomes, Stop/Cancel, timeouts, background interruption, empty results and late callbacks. Reopen, rollback and backup/restore tests verified editable partials, first-final provenance, and stale or post-approval write rejection. |
-| Android targets | No connected ADB device and no emulator executable in the configured SDK. Actual permission prompts, microphone, supported language models, app lifecycle and device checklist remain untested. Host recognition callbacks were simulated. |
+| Repository | `pwsh -NoProfile -File .\scripts\check-foundation.ps1`, local document links and Git whitespace checks passed. |
+| Android | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug --console=plain '-PmnemeProposalEndpoint='` passed. All 73 host tests passed with zero failures, errors or skips. Lint had zero errors and ten dependency-update warnings. |
+| Worker | `npm --prefix service run check` and `npm --prefix service test` passed. All 25 local tests passed, including 13 protocol/provider fixture tests and 12 route/SQLite-ledger tests in workerd. A separate local Wrangler smoke returned HTTP 503 `disabled` under the default configuration. |
+| Failure paths | Tests covered consent, explicit apply/approval, stale and cancelled results, malformed, refused and oversized responses, authorization/revocation, missing, exhausted and concurrent quota, reservations, duplicate IDs, bounded retry, deadline, ambiguous usage and metadata expiry. The capture and backup regression suites also passed. |
+| Coverage gaps | No connected Android device or configured emulator. Android install, enrollment and UI acceptance are untested on device. The Worker and Android tests use fixtures. No provider call, deployment or purchase was performed. No authorized live, authenticated end-to-end generation or actual provider usage has been recorded. |
 
 ## Private Android build
 
 | Field | Value |
 | --- | --- |
-| File on this host | `C:\MyApps\Mneme\artifacts\mne-8\mneme-0.5.0-debug.apk` |
-| Application ID and version | `com.mneme.android`, `0.5.0` (code `5`) |
+| File on this host | `C:\MyApps\Mneme\artifacts\mne-9\mneme-0.6.0-debug.apk` |
+| Application ID and version | `com.mneme.android`, `0.6.0` (code `6`) |
 | Android | Minimum API 31, compile and target API 36 |
-| APK source commit | `51a2a9402e457886c272e0c29cf6eb941b3df394` |
-| APK SHA-256 | `22185c08639a64878115b272ea96e2ce4798e75c3169d684d3bfe0add394e2ac` |
+| APK source commit | `378fcf9f5c0a4c45b7808ed3b0f4709b36cee82e` |
+| APK SHA-256 | `ecb974999d6d6e3b1c1796ad759cd6463452ce08fb4a338753efcae20e03f4e0` |
 | Debug signing certificate SHA-256 | `daf45c3441ad7d5bd78a3996306ef17f76d9fc3480aad6b277694177556b737d` |
 
 `aapt2 dump badging`, `apksigner verify` and `zipalign -c -P 16 4` passed.
-The signer matches the MNE-7 APK. Use the [private install steps](../README.md#private-phone-check).
+The signer matches MNE-8. Use the [private install steps](../README.md#private-phone-check).
 
-## MNE-8 phone checklist
+## Live enablement
 
-Record the device, Android version and recognized language for each check.
+The delivery guide, MNE-2 record and MNE-9 history contain no live account, deployment,
+data-consent or spending approval for this service.
 
-| Check | Expected result | Result |
-| --- | --- | --- |
-| Permission and typed fallback | Open Capture. Start a spoken draft and deny microphone permission. Confirm the prompt appears only after Start, then save a typed draft. | Untested |
-| Supported recognition | With permission and a downloaded on-device language, work in airplane mode. Speak and tap Stop. Edit the final transcript before preview and approve. Library shows the first final separately from your edit. | Untested |
-| Cancel and background | Cancel an attempt after speaking. Repeat and background the app while listening. Relaunch and check that any received partial is marked incomplete and editable. Confirm the microphone is no longer in use. | Untested |
-| Early finish and limit | Let Android finish on silence. Verify capture does not restart. If listening continues, verify that the attempt ends by 60 seconds. | Untested |
-| Missing language | Try a locale whose on-device model is unavailable. Confirm typed fallback and verify an existing draft is still present. | Untested |
-
-## Next ticket
-
-[MNE-9](https://linear.app/examen-qa/issue/MNE-9/generate-concise-concept-notes-and-recall-questions-through-a-secure)
-is the next implementation task. Follow the [canonical Linear workflow](../AGENTS.md#linear-delivery-and-completion).
-
-```text
-Work on MNE-9 only in Examen QA’s Mneme team. Verify Git and Linear state before branching from the verified handoff on codex/mne-8-on-device-speech. Read AGENTS.md, README.md, this checkpoint, the pilot brief, the architecture and the Linear delivery guide.
-
-Build the bounded structured note-and-question proposal flow. Keep proposals editable, grounded in the supplied text and separate from explicit approval. Use local fixtures for failure, cancellation, malformed output and duplicate-request checks. Keep provider credentials outside the app. Live requests and end-to-end provider verification require the recorded account, consent and spending approvals. Preserve the manual path and recoverable drafts.
-
-Run the documented checks, commit and refresh the checkpoint. Append and read back the Linear completion comment before changing status. Keep the issue open if required live-provider evidence is still pending. Stop before implementing the next ticket.
-```
+1. Confirm the Mneme-owned Cloudflare account using Workers Free, the approved HTTPS route and SQLite Durable Object, and the dedicated OpenAI API project. Grant scoped operator access through account roles. Approve deployment and an exact non-sensitive sample for live verification.
+2. Confirm the proposed monthly ceiling of **$2** or supply an approved lower ceiling. Approve any new prepaid credit separately and keep auto-reload disabled. Published GPT-6 Luna Standard rates are $0.10 per million input tokens and $0.50 per million output tokens. The candidate reservation of 7,750 micro-USD per attempt includes count and generation, totaling $1.9375 at 250 attempts. The count endpoint exists, and public documentation does not settle its billing in the target project. Verify project model access and count charging and check Worker Free limits before attesting accounting. Use separately authorized, bounded calibration if provider confirmation is insufficient. [Model pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) · [Token counting](https://developers.openai.com/api/docs/guides/token-counting) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+3. Confirm retention and consent for both token counting and generation in the approved project. The app sends selected text for processing. Foreground generation uses `store: false` and no tools. Standard OpenAI abuse monitoring may retain content for up to 30 days, subject to documented exceptions. Verify the account's settings and count-call treatment before sending real learning text. [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
+4. Provision the restricted project credential into the Worker secret `OPENAI_API_KEY` through the approved secret channel. Use access limited to the required Responses and input-token-count operations. Generate a separate random 32-byte base64url code without padding for each approved installation. Set Worker secret `MNEME_INSTALLATIONS` to an array of `{id, sha256}` records with stable installation IDs and lowercase SHA-256 digests of the ASCII codes. Give raw codes to approved devices privately. Rotate by replacing the digest under the same ID and revoke by removing the entry.
+5. After the approvals and accounting verification, configure `MNEME_APPROVED_BUDGET_MICRO_USD` with the approved integer ceiling up to `2000000`. Enable `MNEME_ACCOUNTING_VERIFIED` and `MNEME_AI_ENABLED` only for the approved service. Build Android with `-PmnemeProposalEndpoint=https://<approved-host>/v1/proposals` and enroll through Settings. The provider key stays with the Worker. Keep observability free of transcript, proposal and authorization data.
+6. Send the approved sample through Capture's consent flow on an enrolled device. Verify one real proposal reaches editable preview through the authenticated Worker, then record sanitized outcome, model, actual input/output and count usage or charges, and the corresponding reservation. Keep MNE-9 open until that evidence is recorded. Leave MNE-10 in Backlog.
