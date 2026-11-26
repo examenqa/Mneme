@@ -6,6 +6,11 @@ plugins {
     id("androidx.room") version "2.8.5"
 }
 
+val proposalEndpoint = providers.gradleProperty("mnemeProposalEndpoint").orNull.orEmpty()
+require(proposalEndpoint.isEmpty() || proposalEndpoint.matches(Regex("https://[a-zA-Z0-9.-]+/v1/proposals"))) {
+    "mnemeProposalEndpoint must be the HTTPS /v1/proposals URL."
+}
+
 android {
     namespace = "com.mneme.android"
     compileSdk = 36
@@ -14,8 +19,9 @@ android {
         applicationId = "com.mneme.android"
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
+        buildConfigField("String", "PROPOSAL_ENDPOINT", "\"$proposalEndpoint\"")
     }
 
     buildFeatures {

@@ -9,8 +9,18 @@ import com.mneme.android.data.CaptureValidationProblem
 import com.mneme.android.data.SavedCaptureDraft
 import com.mneme.android.data.TypedCaptureStore
 import com.mneme.android.data.WriteResult
+import com.mneme.android.proposal.DisabledProposalGateway
+import com.mneme.android.proposal.NoteProposal
+import com.mneme.android.proposal.ProposalEvidence
+import com.mneme.android.proposal.ProposalGateway
+import com.mneme.android.proposal.ProposalQuestion
+import com.mneme.android.proposal.ProposalRequest
+import com.mneme.android.proposal.ProposalResult
 import java.io.IOException
+import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,6 +36,194 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class CaptureViewModelTest {
+    @Test
+    fun proposalSendsOnlyConfirmedExcerptAndRequiresUseThenSeparateApproval() {
+        val store = CaptureStoreFixture()
+        val gateway = ProposalGatewayFixture { ProposalResult.Success(sampleProposal()) }
+        val model = proposalDraft(store, gateway)
+        val initial = checkNotNull(store.draft)
+        model.showProposalConsent()
+        assertTrue(gateway.requests.isEmpty())
+        model.changeProposalSelection("Text from somewhere else")
+        model.confirmProposal()
+        assertTrue(gateway.requests.isEmpty())
+
+        model.changeProposalSelection("Water freezes at 0 °C at normal pressure.")
+        model.confirmProposal()
+        model.confirmProposal()
+        idleMain()
+
+        assertEquals(1, gateway.requests.size)
+        assertEquals("Water freezes at 0 °C at normal pressure.", gateway.requests.single().captureText)
+        assertTrue(gateway.requests.single().excerpts.isEmpty())
+        assertTrue(model.state.proposal is CaptureProposal.Ready)
+        assertEquals(initial, store.draft)
+        assertEquals(0, store.approvalCalls)
+
+        model.useProposal()
+        idleMain()
+        assertEquals("Water freezing", model.state.form.noteTitle)
+        assertTrue(model.state.form.noteBody.orEmpty().contains("Added explanation (beyond the selected text)"))
+        assertEquals(initial.originalExplanation, store.draft?.originalExplanation)
+        assertEquals(initial.form.sourceLink, store.draft?.form?.sourceLink)
+        assertEquals(0, store.approvalCalls)
+
+        model.edit(model.state.form.copy(noteTitle = "Edited title"))
+        model.approve()
+        idleMain()
+        assertTrue(store.approved)
+        assertEquals(1, store.approvalCalls)
+    }
+
+    @Test
+    fun disabledGatewayKeepsManualApprovalAvailable() {
+        val store = CaptureStoreFixture()
+        val gateway = ProposalGatewayFixture(available = false) { error("Disabled gateway called") }
+        val model = proposalDraft(store, gateway)
+        model.showProposalConsent()
+        model.confirmProposal()
+        assertEquals(CaptureProposal.Idle, model.state.proposal)
+        assertFalse(model.proposalsAvailable)
+        assertTrue(gateway.requests.isEmpty())
+        model.approve()
+        idleMain()
+        assertTrue(store.approved)
+    }
+
+    @Test
+    fun temporaryFailureKeepsDraftAndRetryRequiresConsentWithSameOperationId() {
+        val store = CaptureStoreFixture()
+        val gateway = ProposalGatewayFixture { ProposalResult.Failure("temporary", retryable = true) }
+        val model = proposalDraft(store, gateway)
+        val initial = store.draft
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+        assertEquals(CaptureProposal.Failed("temporary", true), model.state.proposal)
+
+        model.showProposalRetryConsent()
+        assertTrue((model.state.proposal as CaptureProposal.Consent).retry)
+        assertEquals(1, gateway.requests.size)
+        model.changeProposalSelection("Edited retry content")
+        model.confirmProposal()
+        idleMain()
+
+        val (first, second) = gateway.requests
+        assertEquals(first.operationId, second.operationId)
+        assertTrue(first.requestId != second.requestId)
+        assertEquals(first.captureText, second.captureText)
+        assertEquals(2, second.attempt)
+        assertEquals(CaptureProposal.Failed("temporary", false), model.state.proposal)
+        model.showProposalRetryConsent()
+        model.confirmProposal()
+        assertEquals(2, gateway.requests.size)
+        assertEquals(initial, store.draft)
+    }
+
+    @Test
+    fun externalDraftChangeRejectsResponseAndPreservesNewerDraft() {
+        val store = CaptureStoreFixture()
+        val response = CompletableDeferred<ProposalResult>()
+        val model = proposalDraft(store, ProposalGatewayFixture { response.await() })
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+        val prior = checkNotNull(store.draft)
+        val newer = prior.copy(version = prior.version + 1, form = prior.form.copy(noteTitle = "Newer version"))
+        store.draft = newer
+
+        response.complete(ProposalResult.Success(sampleProposal()))
+        idleMain()
+        assertEquals(CaptureProposal.Failed("stale", false), model.state.proposal)
+        model.useProposal()
+        idleMain()
+        assertEquals(newer, store.draft)
+    }
+
+    @Test
+    fun lateResponseAfterApprovalCannotReviveDraftEvenIfTransportIgnoresCancellation() {
+        val store = CaptureStoreFixture()
+        val response = CompletableDeferred<ProposalResult>()
+        val model = proposalDraft(store, ProposalGatewayFixture {
+            withContext(NonCancellable) { response.await() }
+        })
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+        assertEquals(CaptureProposal.Generating, model.state.proposal)
+        model.approve()
+        idleMain()
+        assertTrue(store.approved)
+
+        response.complete(ProposalResult.Success(sampleProposal()))
+        idleMain()
+        assertNull(store.draft)
+        assertEquals(CaptureProposal.Idle, model.state.proposal)
+        assertEquals(1, store.approvalCalls)
+    }
+
+    @Test
+    fun proposalTimeoutKeepsDraftWithoutOfferingRetryForAnUnknownOutcome() {
+        val store = CaptureStoreFixture()
+        val response = CompletableDeferred<ProposalResult>()
+        val model = proposalDraft(store, ProposalGatewayFixture { response.await() })
+        val initial = store.draft
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+
+        assertEquals(CaptureProposal.Failed("timeout", false), model.state.proposal)
+        model.showProposalRetryConsent()
+        assertEquals(CaptureProposal.Failed("timeout", false), model.state.proposal)
+        assertEquals(initial, store.draft)
+        assertFalse(store.approved)
+    }
+
+    @Test
+    fun transportExceptionDoesNotOfferRetryAndManualApprovalStillWorks() {
+        val store = CaptureStoreFixture()
+        val gateway = ProposalGatewayFixture { throw IOException("Unknown remote outcome") }
+        val model = proposalDraft(store, gateway)
+        val initial = store.draft
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+
+        model.showProposalRetryConsent()
+        assertEquals(CaptureProposal.Failed("temporary", false), model.state.proposal)
+        assertEquals(initial, store.draft)
+        assertEquals(1, gateway.requests.size)
+        model.approve()
+        idleMain()
+        assertTrue(store.approved)
+    }
+
+    @Test
+    fun cancellingDuringPostResponseDraftCheckDoesNotShowTheProposalOrRetry() {
+        val store = CaptureStoreFixture()
+        val response = CompletableDeferred<ProposalResult>()
+        val model = proposalDraft(store, ProposalGatewayFixture { response.await() })
+        val initial = store.draft
+        model.showProposalConsent()
+        model.confirmProposal()
+        idleMain()
+
+        val gate = CompletableDeferred<Unit>()
+        store.nextLoadGate = gate
+        response.complete(ProposalResult.Success(sampleProposal()))
+        idleMain()
+        assertNull(store.nextLoadGate)
+        assertEquals(CaptureProposal.Generating, model.state.proposal)
+        model.stopProposalGeneration()
+        gate.complete(Unit)
+        idleMain()
+
+        model.showProposalRetryConsent()
+        assertEquals(CaptureProposal.Failed("cancelled", false), model.state.proposal)
+        assertEquals(initial, store.draft)
+    }
+
     @Test
     fun speechFinalFollowsQueuedPartialAndLateCallbacksCannotChangeTheEditor() {
         val store = CaptureStoreFixture()
@@ -310,10 +508,52 @@ class CaptureViewModelTest {
         assertNull(model.state.validation)
     }
 
-    private fun newDraft(store: CaptureStoreFixture) = CaptureViewModel(store).also {
+    private fun newDraft(
+        store: CaptureStoreFixture,
+        gateway: ProposalGateway = DisabledProposalGateway,
+    ) = CaptureViewModel(store, gateway).also {
         it.enterCapture()
         idleMain()
         it.startDraft()
+    }
+
+    private fun proposalDraft(store: CaptureStoreFixture, gateway: ProposalGateway): CaptureViewModel {
+        val model = newDraft(store, gateway)
+        model.edit(CaptureForm(
+            explanation = "Water freezes at 0 °C at normal pressure. Other conditions may change its freezing point.",
+            sourceLink = "https://study.example/notes",
+        ))
+        model.preview()
+        idleMain()
+        model.edit(model.state.form.copy(noteTitle = "Manual note"))
+        idleMain()
+        return model
+    }
+
+    private fun sampleProposal() = NoteProposal(
+        title = "Water freezing",
+        core = "At normal pressure, water freezes at 0 °C.",
+        addedExplanation = "Dissolved substances can change the freezing point.",
+        contradictions = "",
+        mnemonic = "",
+        evidence = listOf(ProposalEvidence("capture", "Water freezes at 0 °C at normal pressure.")),
+        questions = listOf(ProposalQuestion(
+            "At what temperature does water freeze at normal pressure?",
+            "0 °C.",
+            listOf(ProposalEvidence("capture", "Water freezes at 0 °C at normal pressure.")),
+        )),
+    )
+
+    private class ProposalGatewayFixture(
+        override val available: Boolean = true,
+        private val response: suspend (ProposalRequest) -> ProposalResult,
+    ) : ProposalGateway {
+        val requests = mutableListOf<ProposalRequest>()
+
+        override suspend fun generate(request: ProposalRequest): ProposalResult {
+            requests += request
+            return response(request)
+        }
     }
 
     private fun idleMain() = shadowOf(Looper.getMainLooper()).idle()
@@ -326,6 +566,7 @@ class CaptureViewModelTest {
         var failSpeechSave = false
         var failApproval = false
         var failNextLoad = false
+        var nextLoadGate: CompletableDeferred<Unit>? = null
         var approvalCalls = 0
             private set
         var approved = false
@@ -337,6 +578,7 @@ class CaptureViewModelTest {
         }.orEmpty()
 
         override suspend fun loadDraft(id: String): SavedCaptureDraft? {
+            nextLoadGate?.also { nextLoadGate = null }?.await()
             if (failNextLoad) {
                 failNextLoad = false
                 throw IOException("Draft load failed")

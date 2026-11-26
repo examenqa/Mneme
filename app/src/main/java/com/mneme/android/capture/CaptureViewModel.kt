@@ -7,19 +7,26 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mneme.android.data.CaptureDraftSummary
 import com.mneme.android.data.CaptureForm
+import com.mneme.android.data.CaptureQuestion
 import com.mneme.android.data.CaptureValidationException
 import com.mneme.android.data.CaptureValidationProblem
 import com.mneme.android.data.SavedCaptureDraft
 import com.mneme.android.data.TypedCaptureStore
 import com.mneme.android.data.WriteResult
+import com.mneme.android.proposal.DisabledProposalGateway
+import com.mneme.android.proposal.ProposalGateway
+import com.mneme.android.proposal.ProposalRequest
+import com.mneme.android.proposal.ProposalResult
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 
 internal enum class CapturePage { DRAFTS, INPUT, PREVIEW }
 internal enum class CaptureSaveState { NOT_SAVED, SAVING, SAVED }
@@ -44,9 +51,13 @@ internal data class CaptureViewState(
     val validation: CaptureValidationProblem? = null,
     val approvedConceptId: String? = null,
     val approvalReceipt: Boolean = false,
+    val proposal: CaptureProposal = CaptureProposal.Idle,
 )
 
-internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewModel() {
+internal class CaptureViewModel(
+    private val store: TypedCaptureStore,
+    private val proposalGateway: ProposalGateway = DisabledProposalGateway,
+) : ViewModel() {
     var state by mutableStateOf(CaptureViewState())
         private set
 
@@ -60,6 +71,13 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     private var speechDraft: SpeechDraft? = null
     private var speechWrite: Job? = null
     private var lastSpeechAttemptId: String? = null
+    private var proposalJob: Job? = null
+    private var proposalGeneration = 0L
+    private var proposalAttempt: ProposalAttempt? = null
+    private var proposalSending = false
+
+    val proposalsAvailable: Boolean
+        get() = proposalGateway.available
 
     private data class Transcript(val text: String, val final: Boolean)
 
@@ -168,6 +186,7 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
 
     fun edit(form: CaptureForm) {
         if (state.draftId == null || state.working || state.form == form) return
+        cancelProposal()
         val hasChanges = form != (persisted?.form ?: CaptureForm())
         state = state.copy(
             form = form,
@@ -219,7 +238,8 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     }
 
     fun approve() {
-        if (state.page != CapturePage.PREVIEW || state.problem == CaptureProblem.STALE) return
+        if (state.page != CapturePage.PREVIEW || state.working || state.problem == CaptureProblem.STALE) return
+        cancelProposal()
         perform(CaptureProblem.WRITE_FAILED) {
             if (!persistEdits()) return@perform
             val draft = checkNotNull(persisted)
@@ -238,7 +258,8 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
 
     fun back() {
         val page = state.page
-        if (page == CapturePage.DRAFTS || state.problem == CaptureProblem.STALE) return
+        if (page == CapturePage.DRAFTS || state.working || state.problem == CaptureProblem.STALE) return
+        cancelProposal()
         perform(CaptureProblem.WRITE_FAILED) {
             if (!persistEdits()) return@perform
             if (page == CapturePage.PREVIEW) {
@@ -251,6 +272,7 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
 
     fun leaveCapture(onSaved: () -> Unit) {
         if (state.working) return
+        cancelProposal()
         if (!state.hasChanges && autosave?.isActive != true) {
             onSaved()
             return
@@ -262,7 +284,8 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     }
 
     fun discard() {
-        if (state.draftId == null || state.problem == CaptureProblem.STALE) return
+        if (state.draftId == null || state.working || state.problem == CaptureProblem.STALE) return
+        cancelProposal()
         perform(CaptureProblem.WRITE_FAILED) {
             val draft = persisted
             if (draft != null) {
@@ -287,11 +310,14 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     // The screen offers this after explaining that it replaces unsaved edits.
     fun reloadSavedDraft() {
         val id = state.draftId ?: return
+        if (state.working) return
+        cancelProposal()
         perform(CaptureProblem.STALE) { showSavedDraft(id) }
     }
 
     fun onLibraryReplaced() {
         // The shell drains Capture before starting a replacement.
+        cancelProposal()
         editorGeneration++
         action?.cancel()
         draftsLoad?.cancel()
@@ -433,5 +459,174 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
 
     private fun saveFailed(problem: CaptureProblem? = null, validation: CaptureValidationProblem? = null) {
         state = state.copy(saveState = CaptureSaveState.NOT_SAVED, problem = problem, validation = validation)
+    }
+
+    fun showProposalConsent() {
+        if (!proposalsAvailable || state.page != CapturePage.PREVIEW || state.working ||
+            state.problem == CaptureProblem.STALE || state.proposal != CaptureProposal.Idle
+        ) return
+        val text = state.form.explanation
+        state = state.copy(proposal = CaptureProposal.Consent(if (isValidProposalSelection(text, text)) text else ""))
+    }
+
+    fun changeProposalSelection(text: String) {
+        val consent = state.proposal as? CaptureProposal.Consent ?: return
+        if (!consent.retry) state = state.copy(proposal = consent.copy(selectedText = text))
+    }
+
+    fun showProposalRetryConsent() {
+        val failure = state.proposal as? CaptureProposal.Failed ?: return
+        val prior = proposalAttempt ?: return
+        if (!failure.canRetry || prior.request.attempt != 1 || !proposalsAvailable) return
+        state = state.copy(proposal = CaptureProposal.Consent(prior.request.captureText, retryCode = failure.code))
+    }
+
+    fun cancelProposalConsent() {
+        val consent = state.proposal as? CaptureProposal.Consent ?: return
+        if (consent.retry) {
+            state = state.copy(proposal = CaptureProposal.Failed(checkNotNull(consent.retryCode), canRetry = true))
+        } else {
+            cancelProposal()
+        }
+    }
+
+    fun confirmProposal() {
+        val consent = state.proposal as? CaptureProposal.Consent ?: return
+        val prior = proposalAttempt
+        if (!proposalsAvailable || state.page != CapturePage.PREVIEW || state.working ||
+            !isValidProposalSelection(consent.selectedText, state.form.explanation) ||
+            (consent.retry && (prior == null || prior.request.attempt != 1 || prior.request.captureText != consent.selectedText))
+        ) return
+        val generation = ++proposalGeneration
+        state = state.copy(proposal = CaptureProposal.Generating)
+        proposalJob = viewModelScope.launch {
+            try {
+                val attempt = writes.withLock {
+                    if (!persistEdits()) return@withLock null
+                    val draft = persisted ?: return@withLock null
+                    if (store.loadDraft(draft.id) != draft) return@withLock null
+                    ProposalAttempt(
+                        ProposalRequest(
+                            operationId = if (consent.retry) checkNotNull(prior).request.operationId else UUID.randomUUID().toString(),
+                            requestId = UUID.randomUUID().toString(),
+                            attempt = if (consent.retry) 2 else 1,
+                            captureText = consent.selectedText,
+                        ),
+                        draft.id,
+                        draft.version,
+                        draft.form,
+                    )
+                }
+                if (generation != proposalGeneration) return@launch
+                if (attempt == null) {
+                    state = state.copy(proposal = CaptureProposal.Failed("save_required", canRetry = false))
+                    return@launch
+                }
+                proposalAttempt = attempt
+                proposalSending = true
+                val result = try {
+                    withTimeout(30_000) { proposalGateway.generate(attempt.request) }
+                } finally {
+                    if (generation == proposalGeneration) proposalSending = false
+                }
+                writes.withLock {
+                    if (generation != proposalGeneration) return@withLock
+                    val matches = matchesProposalDraft(attempt)
+                    if (generation != proposalGeneration) return@withLock
+                    if (!matches) {
+                        state = state.copy(proposal = CaptureProposal.Failed("stale", canRetry = false))
+                        return@withLock
+                    }
+                    state = state.copy(proposal = when (result) {
+                        is ProposalResult.Success -> CaptureProposal.Ready(result.proposal)
+                        is ProposalResult.Failure -> CaptureProposal.Failed(
+                            result.code,
+                            result.code == "temporary" && result.retryable && attempt.request.attempt == 1,
+                        )
+                    })
+                }
+            } catch (_: TimeoutCancellationException) {
+                failProposal(generation, "timeout")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failProposal(generation, "temporary")
+            }
+        }
+    }
+
+    private suspend fun matchesProposalDraft(attempt: ProposalAttempt): Boolean {
+        val draft = store.loadDraft(attempt.draftId) ?: return false
+        return state.page == CapturePage.PREVIEW && state.draftId == attempt.draftId &&
+            state.form == attempt.form && draft.version == attempt.draftVersion && draft.form == attempt.form
+    }
+
+    private fun failProposal(generation: Long, code: String) {
+        if (generation != proposalGeneration) return
+        state = state.copy(proposal = CaptureProposal.Failed(code, canRetry = false))
+    }
+
+    fun cancelProposal() {
+        proposalGeneration++
+        // Let a local Room save finish and update its version before cancelling a send.
+        if (proposalSending) proposalJob?.cancel()
+        proposalSending = false
+        proposalJob = null
+        proposalAttempt = null
+        state = state.copy(proposal = CaptureProposal.Idle)
+    }
+
+    fun stopProposalGeneration() {
+        if (state.proposal != CaptureProposal.Generating) return
+        val attempted = proposalAttempt != null
+        cancelProposal()
+        if (attempted) {
+            state = state.copy(proposal = CaptureProposal.Failed("cancelled", canRetry = false))
+        }
+    }
+
+    fun useProposal() {
+        val proposal = (state.proposal as? CaptureProposal.Ready)?.proposal ?: return
+        val attempt = proposalAttempt ?: return
+        perform(CaptureProblem.WRITE_FAILED) {
+            val matches = matchesProposalDraft(attempt)
+            currentCoroutineContext().ensureActive()
+            if (!matches) {
+                cancelProposal()
+                return@perform markStale()
+            }
+            val form = attempt.form.copy(
+                noteTitle = proposal.title,
+                noteBody = buildString {
+                    append(proposal.core)
+                    if (proposal.addedExplanation.isNotBlank()) {
+                        append("\n\nAdded explanation (beyond the selected text)\n")
+                        append(proposal.addedExplanation)
+                    }
+                    if (proposal.contradictions.isNotBlank()) {
+                        append("\n\nPossible contradictions to check\n")
+                        append(proposal.contradictions)
+                    }
+                    if (proposal.mnemonic.isNotBlank()) {
+                        append("\n\nSuggested mnemonic\n")
+                        append(proposal.mnemonic)
+                    }
+                },
+                questions = proposal.questions.map { CaptureQuestion(it.prompt, it.answer) },
+            )
+            val saved = store.save(attempt.draftId, attempt.draftVersion, form)
+            currentCoroutineContext().ensureActive()
+            if (saved == null) {
+                cancelProposal()
+                return@perform markStale()
+            }
+            persisted = saved
+            cancelProposal()
+            state = state.copy(
+                form = saved.form,
+                saveState = CaptureSaveState.SAVED,
+                hasChanges = false,
+            )
+        }
     }
 }

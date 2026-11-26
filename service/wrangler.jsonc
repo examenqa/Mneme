@@ -1,0 +1,18 @@
+{
+    "name": "mneme-proposal-service",
+    "main": "src/index.ts",
+    "compatibility_date": "2026-07-30",
+    "compatibility_flags": ["enable_request_signal"],
+    "workers_dev": false,
+    "preview_urls": false,
+    "send_metrics": false,
+    "observability": { "enabled": false },
+    "vars": {
+        "MNEME_AI_ENABLED": "false",
+        "MNEME_ACCOUNTING_VERIFIED": "false"
+    },
+    "durable_objects": {
+        "bindings": [{ "name": "MNEME_QUOTAS", "class_name": "QuotaLedger" }]
+    },
+    "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QuotaLedger"] }]
+}

@@ -7,14 +7,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +51,8 @@ import com.mneme.android.data.CaptureForm
 import com.mneme.android.data.CaptureQuestion
 import com.mneme.android.data.CaptureValidationProblem
 import com.mneme.android.data.MAX_CAPTURE_QUESTIONS
+import com.mneme.android.proposal.NoteProposal
+import com.mneme.android.proposal.ProposalEvidence
 import com.mneme.android.speech.SpeechOutcome
 import com.mneme.android.speech.SpeechPhase
 import com.mneme.android.speech.SpeechState
@@ -284,6 +289,7 @@ private fun DraftEditor(
                 )
             }
             if (preview) {
+                item { ProposalControls(state, model) }
                 previewFields(state, edit)
             } else {
                 explanationFields(state, edit)
@@ -358,6 +364,156 @@ private fun DraftEditor(
             },
         )
     }
+    when (val proposal = state.proposal) {
+        is CaptureProposal.Consent -> ProposalConsentDialog(proposal, state.form.explanation, model)
+        is CaptureProposal.Ready -> ProposalReviewDialog(proposal.proposal, state.working, state.problem, model)
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ProposalControls(state: CaptureViewState, model: CaptureViewModel) {
+    when (val proposal = state.proposal) {
+        CaptureProposal.Idle -> {
+            if (model.proposalsAvailable) {
+                OutlinedButton(
+                    onClick = model::showProposalConsent,
+                    enabled = !state.working && state.problem != CaptureProblem.STALE && state.form.explanation.isNotBlank(),
+                ) { Text(stringResource(R.string.capture_proposal_generate)) }
+            }
+        }
+        CaptureProposal.Generating -> {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            StatusText(R.string.capture_proposal_generating)
+            TextButton(onClick = model::stopProposalGeneration) { Text(stringResource(R.string.capture_proposal_cancel)) }
+        }
+        is CaptureProposal.Failed -> {
+            StatusText(proposal.failureMessage(), isError = true)
+            if (proposal.canRetry && model.proposalsAvailable) {
+                TextButton(onClick = model::showProposalRetryConsent, enabled = !state.working) {
+                    Text(stringResource(R.string.capture_proposal_retry))
+                }
+            }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ProposalConsentDialog(consent: CaptureProposal.Consent, capture: String, model: CaptureViewModel) {
+    var showCapture by rememberSaveable { mutableStateOf(false) }
+    val valid = isValidProposalSelection(consent.selectedText, capture)
+    AlertDialog(
+        onDismissRequest = model::cancelProposalConsent,
+        title = { Text(stringResource(R.string.capture_proposal_consent_title)) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SupportingText(R.string.capture_proposal_consent_disclosure)
+                if (!consent.retry) {
+                    SupportingText(R.string.capture_proposal_selection_help)
+                    TextButton(onClick = { showCapture = !showCapture }) {
+                        Text(stringResource(if (showCapture) R.string.capture_proposal_hide_text else R.string.capture_proposal_show_text))
+                    }
+                    if (showCapture) SelectionContainer { Text(capture) }
+                }
+                OutlinedTextField(
+                    value = consent.selectedText,
+                    onValueChange = model::changeProposalSelection,
+                    label = { Text(stringResource(R.string.capture_proposal_selected_text)) },
+                    readOnly = consent.retry,
+                    isError = consent.selectedText.isNotEmpty() && !valid,
+                    minLines = 3,
+                    maxLines = 7,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = model::confirmProposal, enabled = valid) {
+                Text(stringResource(if (consent.retry) R.string.capture_proposal_consent_retry else R.string.capture_proposal_consent_send))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = model::cancelProposalConsent) { Text(stringResource(R.string.capture_proposal_keep_draft)) }
+        },
+    )
+}
+
+@Composable
+private fun ProposalReviewDialog(
+    proposal: NoteProposal,
+    saving: Boolean,
+    problem: CaptureProblem?,
+    model: CaptureViewModel,
+) {
+    val dismiss = { if (!saving) model.cancelProposal() }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.capture_proposal_review_title)) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SupportingText(R.string.capture_proposal_review_help)
+                if (problem == CaptureProblem.WRITE_FAILED) StatusText(R.string.capture_write_failed, isError = true)
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(proposal.title, style = MaterialTheme.typography.titleMedium)
+                        Text(proposal.core)
+                        ProposalEvidenceText(proposal.evidence)
+                        if (proposal.addedExplanation.isNotBlank()) {
+                            Text(stringResource(R.string.capture_proposal_added), style = MaterialTheme.typography.titleSmall)
+                            Text(proposal.addedExplanation)
+                        }
+                        if (proposal.contradictions.isNotBlank()) {
+                            Text(stringResource(R.string.capture_proposal_contradictions), style = MaterialTheme.typography.titleSmall)
+                            Text(proposal.contradictions)
+                        }
+                        if (proposal.mnemonic.isNotBlank()) {
+                            Text(stringResource(R.string.capture_proposal_mnemonic), style = MaterialTheme.typography.titleSmall)
+                            Text(proposal.mnemonic)
+                        }
+                        for (question in proposal.questions) {
+                            Text(question.prompt, style = MaterialTheme.typography.titleSmall)
+                            Text(question.answer)
+                            ProposalEvidenceText(question.evidence)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = model::useProposal, enabled = !saving) {
+                Text(stringResource(R.string.capture_proposal_use))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = dismiss, enabled = !saving) { Text(stringResource(R.string.capture_proposal_keep_draft)) }
+        },
+    )
+}
+
+@Composable
+private fun ProposalEvidenceText(evidence: List<ProposalEvidence>) {
+    if (evidence.isEmpty()) return
+    Text(stringResource(R.string.capture_proposal_evidence), style = MaterialTheme.typography.labelMedium)
+    for (item in evidence) Text(item.quote, style = MaterialTheme.typography.bodySmall)
+}
+
+@StringRes
+private fun CaptureProposal.Failed.failureMessage(): Int = when (code) {
+    "save_required" -> R.string.capture_proposal_save_required
+    "stale" -> R.string.capture_proposal_stale
+    "timeout" -> R.string.capture_proposal_timeout
+    "cancelled" -> R.string.capture_proposal_cancelled
+    "unauthorized" -> R.string.capture_proposal_unauthorized
+    "quota_exhausted", "budget_exhausted", "rate_limit", "quota" -> R.string.capture_proposal_quota
+    "refused", "refusal" -> R.string.capture_proposal_refusal
+    else -> R.string.capture_proposal_failed
 }
 
 private fun LazyListScope.explanationFields(

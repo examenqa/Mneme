@@ -52,6 +52,8 @@ import com.mneme.android.capture.CaptureScreen
 import com.mneme.android.capture.CaptureViewModel
 import com.mneme.android.library.LibraryScreen
 import com.mneme.android.library.LibraryViewModel
+import com.mneme.android.proposal.ProposalClient
+import com.mneme.android.proposal.ProposalEnrollment
 import com.mneme.android.speech.SpeechPhase
 import com.mneme.android.speech.SpeechSessionController
 import com.mneme.android.speech.SpeechState
@@ -71,7 +73,7 @@ class MainActivity : ComponentActivity() {
         val models = ViewModelProvider(this, viewModelFactory {
             initializer { LibraryViewModel(app.libraryRepository) }
             initializer { BackupViewModel(app.backupRepository) }
-            initializer { CaptureViewModel(app.captureRepository) }
+            initializer { CaptureViewModel(app.captureRepository, app.proposalClient) }
         })
         val library = models[LibraryViewModel::class.java]
         val backup = models[BackupViewModel::class.java]
@@ -89,7 +91,7 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                MnemeShell(capture, library, backup, speechState, ::startSpeech, speech::stop, speech::cancel)
+                MnemeShell(capture, library, backup, app.proposalClient, speechState, ::startSpeech, speech::stop, speech::cancel)
             }
         }
     }
@@ -130,6 +132,7 @@ private fun MnemeShell(
     capture: CaptureViewModel,
     library: LibraryViewModel,
     backup: BackupViewModel,
+    proposalClient: ProposalClient,
     speech: SpeechState,
     onStartSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
@@ -204,6 +207,7 @@ private fun MnemeShell(
                         destination,
                         settingsContent = {
                             BackupSettings(backup, hasOpenEditor = library.state.editor != null)
+                            ProposalEnrollment(proposalClient)
                         },
                     )
                 }
