@@ -11,6 +11,14 @@ private const val REVIEW_ELIGIBILITY = """
     WHERE questions.retired = 0 AND concepts.archived = 0 AND concepts.referenceOnly = 0
 """
 
+data class CaptureDraftRow(
+    val id: String,
+    val text: String,
+    val proposalTitle: String?,
+    val previewReady: Boolean,
+    val speechIncomplete: Boolean,
+)
+
 @Dao
 interface LearningDao {
     @Insert
@@ -41,19 +49,24 @@ interface LearningDao {
     suspend fun drafts(): List<DraftEntity>
 
     @Query("""
-        SELECT drafts.* FROM drafts INNER JOIN captures ON captures.id = drafts.captureId
-        WHERE captures.kind = 'typed'
+        SELECT drafts.id, drafts.text, drafts.proposalTitle,
+            (drafts.proposalTitle IS NOT NULL OR drafts.proposalBody IS NOT NULL OR EXISTS (
+                SELECT 1 FROM draft_questions WHERE draftId = drafts.id
+            )) AS previewReady,
+            (captures.kind = 'speech' AND captures.originalText IS NULL) AS speechIncomplete
+        FROM drafts INNER JOIN captures ON captures.id = drafts.captureId
         ORDER BY captures.createdAt DESC, drafts.id
     """)
-    suspend fun typedDrafts(): List<DraftEntity>
-
-    @Query("SELECT DISTINCT draftId FROM draft_questions")
-    suspend fun draftIdsWithQuestions(): List<String>
+    suspend fun captureDraftRows(): List<CaptureDraftRow>
 
     @Query("SELECT * FROM draft_questions WHERE draftId = :draftId ORDER BY position")
     suspend fun draftQuestions(draftId: String): List<DraftQuestionEntity>
 
-    @Query("UPDATE captures SET originalText = :text WHERE id = :captureId AND originalText IS NULL")
+    @Query("""
+        UPDATE captures SET originalText = :text
+        WHERE id = :captureId AND originalText IS NULL
+        AND NOT EXISTS (SELECT 1 FROM concept_revisions WHERE captureId = :captureId)
+    """)
     suspend fun setOriginalText(captureId: String, text: String): Int
 
     @Query("""

@@ -27,6 +27,74 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class CaptureViewModelTest {
     @Test
+    fun speechFinalFollowsQueuedPartialAndLateCallbacksCannotChangeTheEditor() {
+        val store = CaptureStoreFixture()
+        val model = CaptureViewModel(store)
+        model.enterCapture()
+        idleMain()
+        val gate = CompletableDeferred<Unit>()
+        store.nextSaveGate = gate
+        model.beginSpeechDraft("attempt")
+        model.receiveSpeechTranscript("attempt", "First partial", final = false)
+        idleMain()
+        model.receiveSpeechTranscript("attempt", "Complete final text", final = true)
+        model.finishSpeechDraft("attempt")
+        model.receiveSpeechTranscript("attempt", "Late callback", final = false)
+        assertTrue(model.state.speechSaving)
+        gate.complete(Unit)
+        idleMain()
+
+        assertEquals(CapturePage.INPUT, model.state.page)
+        assertTrue(model.state.isSpeech)
+        assertFalse(model.state.previewReady)
+        assertEquals("Complete final text", model.state.originalExplanation)
+        model.edit(model.state.form.copy(explanation = "Corrected spoken text"))
+        idleMain()
+        assertEquals("Corrected spoken text", model.state.form.explanation)
+        assertEquals("Complete final text", model.state.originalExplanation)
+    }
+
+    @Test
+    fun interruptedPartialReopensWithoutAFinalOriginal() {
+        val store = CaptureStoreFixture()
+        val model = CaptureViewModel(store)
+        model.beginSpeechDraft("interrupted")
+        model.receiveSpeechTranscript("interrupted", "Recoverable partial", final = false)
+        model.finishSpeechDraft("interrupted")
+        idleMain()
+
+        val reopened = CaptureViewModel(store)
+        reopened.enterCapture()
+        idleMain()
+        reopened.openDraft("interrupted")
+        idleMain()
+        assertTrue(reopened.state.isSpeech)
+        assertNull(reopened.state.originalExplanation)
+        assertEquals("Recoverable partial", reopened.state.form.explanation)
+        assertEquals(CapturePage.INPUT, reopened.state.page)
+    }
+
+    @Test
+    fun speechSaveFailureRetainsUnsavedTextAndDiscardKeepsEarlierPartial() {
+        val store = CaptureStoreFixture()
+        val model = CaptureViewModel(store)
+        model.beginSpeechDraft("failed")
+        model.receiveSpeechTranscript("failed", "Earlier saved text", final = false)
+        idleMain()
+        store.failSpeechSave = true
+        model.receiveSpeechTranscript("failed", "Unsaved final text", final = true)
+        model.finishSpeechDraft("failed")
+        idleMain()
+        assertTrue(model.state.speechSaveFailed)
+        assertEquals("Unsaved final text", model.state.unsavedSpeechText)
+
+        model.discardUnsavedSpeech()
+        assertFalse(model.state.speechSaveFailed)
+        assertEquals("Earlier saved text", model.state.form.explanation)
+        assertNull(model.state.originalExplanation)
+    }
+
+    @Test
     fun previewWaitsForLatestEditAndRecreatedModelResumesCancelledPreview() {
         val store = CaptureStoreFixture()
         val model = newDraft(store)
@@ -255,6 +323,7 @@ class CaptureViewModelTest {
         var nextSaveGate: CompletableDeferred<Unit>? = null
         var nextSaveFailure: CaptureValidationProblem? = null
         var nextApprovalGate: CompletableDeferred<Unit>? = null
+        var failSpeechSave = false
         var failApproval = false
         var failNextLoad = false
         var approvalCalls = 0
@@ -275,6 +344,20 @@ class CaptureViewModelTest {
             return draft?.takeIf { it.id == id }
         }
 
+        override suspend fun saveSpeech(id: String, expectedVersion: Long?, text: String, final: Boolean): SavedCaptureDraft? {
+            nextSaveGate?.also { nextSaveGate = null }?.await()
+            if (failSpeechSave) throw IOException("Speech save failed")
+            if (draft?.version != expectedVersion) return null
+            return SavedCaptureDraft(
+                id,
+                (expectedVersion ?: -1) + 1,
+                CaptureForm(explanation = text),
+                text.takeIf { final },
+                isSpeech = true,
+                previewReady = false,
+            ).also { draft = it }
+        }
+
         override suspend fun save(id: String, expectedVersion: Long?, form: CaptureForm): SavedCaptureDraft? {
             writes += form
             val failure = nextSaveFailure.also { nextSaveFailure = null }
@@ -284,7 +367,15 @@ class CaptureViewModelTest {
             if (expectedVersion == null && form.explanation.isBlank()) {
                 throw CaptureValidationException(CaptureValidationProblem.EXPLANATION_REQUIRED)
             }
-            return SavedCaptureDraft(id, (expectedVersion ?: -1) + 1, form, draft?.originalExplanation).also { draft = it }
+            val current = draft
+            return SavedCaptureDraft(
+                id,
+                (expectedVersion ?: -1) + 1,
+                form,
+                current?.originalExplanation,
+                isSpeech = current?.isSpeech == true,
+                previewReady = current?.previewReady == true,
+            ).also { draft = it }
         }
 
         override suspend fun preparePreview(id: String, expectedVersion: Long): SavedCaptureDraft? {
@@ -293,6 +384,7 @@ class CaptureViewModelTest {
                 version = current.version + 1,
                 form = current.form.copy(noteTitle = "", noteBody = current.form.explanation),
                 originalExplanation = current.form.explanation,
+                previewReady = true,
             ).also { draft = it }
         }
 

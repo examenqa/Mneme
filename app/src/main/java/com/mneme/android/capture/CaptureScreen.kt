@@ -48,14 +48,27 @@ import com.mneme.android.data.CaptureForm
 import com.mneme.android.data.CaptureQuestion
 import com.mneme.android.data.CaptureValidationProblem
 import com.mneme.android.data.MAX_CAPTURE_QUESTIONS
+import com.mneme.android.speech.SpeechOutcome
+import com.mneme.android.speech.SpeechPhase
+import com.mneme.android.speech.SpeechState
+import java.util.Locale
 
 private val CapturePadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp)
 
 @Composable
-internal fun CaptureScreen(model: CaptureViewModel, modifier: Modifier = Modifier) {
+internal fun CaptureScreen(
+    model: CaptureViewModel,
+    modifier: Modifier = Modifier,
+    speech: SpeechState,
+    onStartSpeech: () -> Unit,
+    onStopSpeech: () -> Unit,
+    onCancelSpeech: () -> Unit,
+) {
     val state = model.state
     val focus = LocalFocusManager.current
     val isEditor = state.page != CapturePage.DRAFTS
+    val speechActive = speech.phase != SpeechPhase.IDLE
+    var confirmUnsavedDiscard by rememberSaveable { mutableStateOf(false) }
     val back = {
         if (!model.state.working && model.state.problem != CaptureProblem.STALE) {
             focus.clearFocus()
@@ -63,19 +76,58 @@ internal fun CaptureScreen(model: CaptureViewModel, modifier: Modifier = Modifie
         }
     }
     LaunchedEffect(model) { model.enterCapture() }
-    BackHandler(enabled = isEditor, onBack = back)
+    BackHandler(enabled = isEditor || speechActive || state.speechSaving || state.speechSaveFailed) {
+        when {
+            speechActive -> onCancelSpeech()
+            state.speechSaveFailed -> confirmUnsavedDiscard = true
+            !state.speechSaving -> back()
+        }
+    }
 
     key(state.page, state.draftId) {
         if (isEditor) {
             DraftEditor(state, model, back, modifier.imePadding())
         } else {
-            CaptureDraftList(state, model, modifier)
+            CaptureDraftList(state, model, speech, onStartSpeech, onStopSpeech, onCancelSpeech, {
+                confirmUnsavedDiscard = true
+            }, modifier)
         }
+    }
+    if (confirmUnsavedDiscard && state.speechSaveFailed) {
+        AlertDialog(
+            onDismissRequest = { confirmUnsavedDiscard = false },
+            title = { Text(stringResource(R.string.capture_speech_discard_unsaved)) },
+            text = { Text(stringResource(R.string.capture_speech_discard_unsaved_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUnsavedDiscard = false
+                    model.discardUnsavedSpeech()
+                }) { Text(stringResource(R.string.capture_discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnsavedDiscard = false }) {
+                    Text(stringResource(R.string.capture_keep_editing))
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun CaptureDraftList(state: CaptureViewState, model: CaptureViewModel, modifier: Modifier) {
+private fun CaptureDraftList(
+    state: CaptureViewState,
+    model: CaptureViewModel,
+    speech: SpeechState,
+    onStartSpeech: () -> Unit,
+    onStopSpeech: () -> Unit,
+    onCancelSpeech: () -> Unit,
+    onDiscardUnsaved: () -> Unit,
+    modifier: Modifier,
+) {
+    val speechActive = speech.phase != SpeechPhase.IDLE
+    val speechNotice = speech.outcome?.message()
+    val canOpenDraft = !state.working && !state.loading &&
+        !speechActive && !state.speechSaving && !state.speechSaveFailed
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = CapturePadding,
@@ -88,8 +140,27 @@ private fun CaptureDraftList(state: CaptureViewState, model: CaptureViewModel, m
             item { StatusText(R.string.capture_approved) }
         }
         item {
-            Button(onClick = model::startDraft, enabled = !state.working && !state.loading) {
-                Text(stringResource(R.string.capture_new_draft))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!speechActive && !state.speechSaving && !state.speechSaveFailed) {
+                    speechNotice?.let { StatusText(it) }
+                    if (speech.outcome == SpeechOutcome.LANGUAGE_UNAVAILABLE) {
+                        SpeechLanguage(speech.languageTag)
+                    }
+                    Button(onClick = model::startDraft, enabled = canOpenDraft) {
+                        Text(stringResource(
+                            if (speechNotice == null) R.string.capture_new_draft else R.string.capture_speech_type_instead,
+                        ))
+                    }
+                    OutlinedButton(onClick = onStartSpeech, enabled = canOpenDraft) {
+                        Text(stringResource(R.string.capture_new_spoken_draft))
+                    }
+                    SupportingText(R.string.capture_speech_privacy)
+                } else {
+                    SpeechCaptureStatus(
+                        speech, state.unsavedSpeechText, onStopSpeech, onCancelSpeech,
+                        model::retrySpeechSave, onDiscardUnsaved,
+                    )
+                }
             }
         }
         if (state.loading || state.working) {
@@ -102,7 +173,9 @@ private fun CaptureDraftList(state: CaptureViewState, model: CaptureViewModel, m
                 StatusText(state.problem.message(), isError = true)
                 TextButton(onClick = model::retry) { Text(stringResource(R.string.capture_retry)) }
             }
-        } else if (state.drafts.isEmpty()) {
+        } else if (state.drafts.isEmpty() && speechNotice == null &&
+            !speechActive && !state.speechSaving && !state.speechSaveFailed
+        ) {
             item { SupportingText(R.string.capture_no_drafts) }
         }
         if (state.drafts.isNotEmpty()) {
@@ -110,7 +183,7 @@ private fun CaptureDraftList(state: CaptureViewState, model: CaptureViewModel, m
             items(state.drafts, key = { it.id }) { draft ->
                 Card(
                     onClick = { model.openDraft(draft.id) },
-                    enabled = !state.working && !state.loading,
+                    enabled = canOpenDraft,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -120,12 +193,57 @@ private fun CaptureDraftList(state: CaptureViewState, model: CaptureViewModel, m
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (draft.speechIncomplete) SupportingText(R.string.capture_spoken_draft_incomplete)
                         if (draft.previewReady) SupportingText(R.string.capture_draft_ready)
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SpeechCaptureStatus(
+    speech: SpeechState,
+    unsavedText: String?,
+    onStop: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onDiscardUnsaved: () -> Unit,
+) {
+    val activeStatus = speech.phase.message()
+    if (activeStatus != null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        StatusText(activeStatus)
+        SpeechLanguage(speech.languageTag)
+        if (speech.phase == SpeechPhase.LISTENING) {
+            SupportingText(R.string.capture_speech_listening_limit)
+            Button(onClick = onStop) { Text(stringResource(R.string.capture_speech_stop)) }
+        }
+        OutlinedButton(onClick = onCancel) { Text(stringResource(R.string.capture_speech_cancel)) }
+        if (speech.phase == SpeechPhase.LISTENING || speech.phase == SpeechPhase.TRANSCRIBING) {
+            SupportingText(R.string.capture_speech_cancel_hint)
+        }
+    } else if (unsavedText != null) {
+        StatusText(R.string.capture_speech_save_failed, isError = true)
+        SelectionContainer { Text(unsavedText) }
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.capture_retry)) }
+        TextButton(onClick = onDiscardUnsaved) { Text(stringResource(R.string.capture_speech_discard_unsaved)) }
+    } else {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        StatusText(R.string.capture_speech_saving)
+    }
+}
+
+@Composable
+private fun SpeechLanguage(languageTag: String?) {
+    if (languageTag == null) return
+    val language = Locale.forLanguageTag(languageTag).displayName.ifBlank { languageTag }
+    Text(
+        stringResource(R.string.capture_speech_language, language),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @Composable
@@ -157,7 +275,13 @@ private fun DraftEditor(
                 TextButton(onClick = back, enabled = canLeave) {
                     Text(stringResource(if (preview) R.string.capture_back_to_input else R.string.capture_back_to_drafts))
                 }
-                CaptureHeading(if (preview) R.string.capture_preview else R.string.capture_input_heading)
+                CaptureHeading(
+                    when {
+                        preview -> R.string.capture_preview
+                        state.isSpeech -> R.string.capture_speech_transcript
+                        else -> R.string.capture_input_heading
+                    },
+                )
             }
             if (preview) {
                 previewFields(state, edit)
@@ -242,23 +366,37 @@ private fun LazyListScope.explanationFields(
 ) {
     val form = state.form
     val original = state.originalExplanation
-    if (original == null) {
+    if (state.isSpeech && original == null) {
+        item { SupportingText(R.string.capture_speech_incomplete) }
+    }
+    if (!state.previewReady) {
         item {
-            SupportingText(R.string.capture_original_boundary)
+            if (state.isSpeech) {
+                if (original != null) SupportingText(R.string.capture_speech_edit_hint)
+            } else {
+                SupportingText(R.string.capture_original_boundary)
+            }
             CaptureField(
                 value = form.explanation,
                 onChange = { value -> edit { it.copy(explanation = value) } },
-                label = stringResource(R.string.capture_explanation_field),
+                label = stringResource(
+                    if (state.isSpeech) R.string.capture_speech_transcript else R.string.capture_explanation_field,
+                ),
                 enabled = !state.working,
                 isError = state.validation == CaptureValidationProblem.EXPLANATION_REQUIRED,
                 minLines = 5,
             )
         }
-    } else {
+    } else if (state.isSpeech || original != null) {
         item {
-            SectionTitle(R.string.capture_original_heading)
-            SelectionContainer { Text(original, style = MaterialTheme.typography.bodyLarge) }
+            if (!state.isSpeech) SectionTitle(R.string.capture_original_heading)
+            SelectionContainer {
+                Text(if (state.isSpeech) form.explanation else original.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+            }
         }
+    }
+    if (state.isSpeech && original != null) {
+        item { ShowOriginal(original, isSpeech = true) }
     }
     item {
         SectionTitle(R.string.capture_source_heading)
@@ -300,14 +438,11 @@ private fun LazyListScope.previewFields(
     edit: ((CaptureForm) -> CaptureForm) -> Unit,
 ) {
     val form = state.form
-    state.originalExplanation?.let { original ->
-        item {
-            var showingOriginal by rememberSaveable { mutableStateOf(false) }
-            TextButton(onClick = { showingOriginal = !showingOriginal }) {
-                Text(stringResource(if (showingOriginal) R.string.capture_preview_hide_original else R.string.capture_preview_original))
-            }
-            if (showingOriginal) SelectionContainer { Text(original, style = MaterialTheme.typography.bodyMedium) }
-        }
+    val original = state.originalExplanation
+    if (original != null) {
+        item { ShowOriginal(original, state.isSpeech) }
+    } else if (state.isSpeech) {
+        item { SupportingText(R.string.capture_speech_preview_incomplete) }
     }
     item {
         CaptureField(
@@ -391,6 +526,19 @@ private fun LazyListScope.previewFields(
             Text(stringResource(R.string.capture_add_question))
         }
     }
+}
+
+@Composable
+private fun ShowOriginal(original: String, isSpeech: Boolean) {
+    var showingOriginal by rememberSaveable { mutableStateOf(false) }
+    val label = when {
+        isSpeech && showingOriginal -> R.string.capture_speech_hide_original
+        isSpeech -> R.string.capture_speech_show_original
+        showingOriginal -> R.string.capture_preview_hide_original
+        else -> R.string.capture_preview_original
+    }
+    TextButton(onClick = { showingOriginal = !showingOriginal }) { Text(stringResource(label)) }
+    if (showingOriginal) SelectionContainer { Text(original, style = MaterialTheme.typography.bodyMedium) }
 }
 
 private fun CaptureForm.updateQuestion(
@@ -499,4 +647,26 @@ private fun CaptureValidationProblem.message() = when (this) {
     CaptureValidationProblem.NOTE_REQUIRED -> R.string.capture_note_required
     CaptureValidationProblem.INCOMPLETE_QUESTION -> R.string.capture_question_incomplete
     CaptureValidationProblem.LIMITS -> R.string.capture_input_limits
+}
+
+@StringRes
+private fun SpeechPhase.message() = when (this) {
+    SpeechPhase.IDLE -> null
+    SpeechPhase.AWAITING_PERMISSION -> R.string.capture_speech_permission
+    SpeechPhase.CHECKING -> R.string.capture_speech_checking
+    SpeechPhase.LISTENING -> R.string.capture_speech_listening
+    SpeechPhase.TRANSCRIBING -> R.string.capture_speech_transcribing
+}
+
+@StringRes
+private fun SpeechOutcome.message() = when (this) {
+    SpeechOutcome.COMPLETED -> null
+    SpeechOutcome.PERMISSION_DENIED -> R.string.capture_speech_permission_denied
+    SpeechOutcome.UNAVAILABLE -> R.string.capture_speech_unavailable
+    SpeechOutcome.LANGUAGE_UNAVAILABLE -> R.string.capture_speech_language_unavailable
+    SpeechOutcome.NO_SPEECH -> R.string.capture_speech_empty
+    SpeechOutcome.FAILED -> R.string.capture_speech_failed
+    SpeechOutcome.CANCELLED -> R.string.capture_speech_cancelled
+    SpeechOutcome.INTERRUPTED -> R.string.capture_speech_interrupted
+    SpeechOutcome.TIMED_OUT -> R.string.capture_speech_timed_out
 }

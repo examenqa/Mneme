@@ -1,10 +1,13 @@
 package com.mneme.android
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,13 +47,22 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.mneme.android.backup.BackupSettings
 import com.mneme.android.backup.BackupViewModel
+import com.mneme.android.capture.CapturePage
 import com.mneme.android.capture.CaptureScreen
 import com.mneme.android.capture.CaptureViewModel
 import com.mneme.android.library.LibraryScreen
 import com.mneme.android.library.LibraryViewModel
+import com.mneme.android.speech.SpeechPhase
+import com.mneme.android.speech.SpeechSessionController
+import com.mneme.android.speech.SpeechState
 
 class MainActivity : ComponentActivity() {
     private lateinit var capture: CaptureViewModel
+    private lateinit var speech: SpeechSessionController
+    private var speechState by mutableStateOf(SpeechState())
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        speech.permissionResult(granted)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,21 +76,65 @@ class MainActivity : ComponentActivity() {
         val library = models[LibraryViewModel::class.java]
         val backup = models[BackupViewModel::class.java]
         capture = models[CaptureViewModel::class.java]
+        speech = SpeechSessionController(
+            applicationContext,
+            onState = { state ->
+                speechState = state
+                state.attemptId?.let {
+                    if (state.phase == SpeechPhase.IDLE) capture.finishSpeechDraft(it)
+                    else capture.beginSpeechDraft(it)
+                }
+            },
+            onTranscript = capture::receiveSpeechTranscript,
+        )
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                MnemeShell(capture, library, backup)
+                MnemeShell(capture, library, backup, speechState, ::startSpeech, speech::stop, speech::cancel)
             }
         }
     }
 
+    private fun startSpeech() {
+        val captureState = capture.state
+        if (captureState.page != CapturePage.DRAFTS || captureState.working || captureState.loading ||
+            captureState.speechSaving || captureState.speechSaveFailed
+        ) return
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        speech.start(granted) { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        speech.resume()
+    }
+
+    override fun onPause() {
+        speech.pause()
+        super.onPause()
+    }
+
     override fun onStop() {
+        speech.background()
         capture.flush()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        speech.close()
+        super.onDestroy()
     }
 }
 
 @Composable
-private fun MnemeShell(capture: CaptureViewModel, library: LibraryViewModel, backup: BackupViewModel) {
+private fun MnemeShell(
+    capture: CaptureViewModel,
+    library: LibraryViewModel,
+    backup: BackupViewModel,
+    speech: SpeechState,
+    onStartSpeech: () -> Unit,
+    onStopSpeech: () -> Unit,
+    onCancelSpeech: () -> Unit,
+) {
     var destination by rememberSaveable { mutableStateOf(ShellDestination.start) }
     val backTarget = destination.backTarget
     val replacingLibrary = backup.state.libraryReplaced ||
@@ -115,7 +171,9 @@ private fun MnemeShell(capture: CaptureViewModel, library: LibraryViewModel, bac
                                 }
                             }
                         },
-                        enabled = !capture.state.working && !library.state.working && !replacingLibrary,
+                        enabled = !capture.state.working && !library.state.working && !replacingLibrary &&
+                            speech.phase == SpeechPhase.IDLE && !capture.state.speechSaving &&
+                            !capture.state.speechSaveFailed,
                         icon = {
                             Icon(painterResource(tab.icon), contentDescription = null)
                         },
@@ -131,8 +189,12 @@ private fun MnemeShell(capture: CaptureViewModel, library: LibraryViewModel, bac
             key(destination) {
                 when (destination) {
                     ShellDestination.CAPTURE -> CaptureScreen(
-                        capture,
-                        Modifier.widthIn(max = 560.dp).fillMaxSize(),
+                        model = capture,
+                        modifier = Modifier.widthIn(max = 560.dp).fillMaxSize(),
+                        speech = speech,
+                        onStartSpeech = onStartSpeech,
+                        onStopSpeech = onStopSpeech,
+                        onCancelSpeech = onCancelSpeech,
                     )
                     ShellDestination.LIBRARY -> LibraryScreen(
                         library,

@@ -1,6 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="capture_new_draft">New draft</string>
+    <string name="capture_new_spoken_draft">New spoken draft</string>
+    <string name="capture_spoken_draft_incomplete">Incomplete speech draft</string>
+    <string name="capture_speech_privacy">Speech is processed on this device. Mneme keeps text only.</string>
+    <string name="capture_speech_permission">Waiting for microphone permission…</string>
+    <string name="capture_speech_checking">Checking on-device speech…</string>
+    <string name="capture_speech_listening">Listening…</string>
+    <string name="capture_speech_listening_limit">Listening ends within 60 seconds.</string>
+    <string name="capture_speech_transcribing">Finishing transcription…</string>
+    <string name="capture_speech_saving">Saving your transcript…</string>
+    <string name="capture_speech_save_failed">Couldn’t save the transcript. Try saving it again.</string>
+    <string name="capture_speech_discard_unsaved">Discard unsaved transcript?</string>
+    <string name="capture_speech_discard_unsaved_message">Any text already saved in the draft will be kept.</string>
+    <string name="capture_speech_language">Speech language is %1$s</string>
+    <string name="capture_speech_stop">Stop listening</string>
+    <string name="capture_speech_cancel">Cancel speech</string>
+    <string name="capture_speech_cancel_hint">Cancelling keeps any captured text as a draft.</string>
+    <string name="capture_speech_type_instead">Type instead</string>
+    <string name="capture_speech_permission_denied">Microphone permission is off. You can type an explanation.</string>
+    <string name="capture_speech_unavailable">On-device speech is unavailable. You can type an explanation.</string>
+    <string name="capture_speech_language_unavailable">This speech language is unavailable on this device. You can type an explanation.</string>
+    <string name="capture_speech_empty">No speech text was captured. Try again or type an explanation.</string>
+    <string name="capture_speech_cancelled">Speech cancelled. You can try again or type an explanation.</string>
+    <string name="capture_speech_interrupted">Speech was interrupted. You can try again or type an explanation.</string>
+    <string name="capture_speech_timed_out">Speech timed out. You can try again or type an explanation.</string>
+    <string name="capture_speech_failed">Speech stopped before the transcript was ready. You can try again or type.</string>
+    <string name="capture_speech_incomplete">Incomplete transcript. Edit the captured text to finish your explanation.</string>
+    <string name="capture_speech_preview_incomplete">This note uses an incomplete transcript.</string>
+    <string name="capture_speech_transcript">Transcript</string>
+    <string name="capture_speech_edit_hint">You can correct this text. Mneme keeps the first final transcript separately.</string>
+    <string name="capture_speech_show_original">Show first final transcript</string>
+    <string name="capture_speech_hide_original">Hide first final transcript</string>
     <string name="capture_saved_drafts">Saved drafts</string>
     <string name="capture_no_drafts">Type something you learned to start a draft.</string>
     <string name="capture_draft_untitled">Untitled draft</string>

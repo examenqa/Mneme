@@ -24,9 +24,16 @@ internal data class SavedCaptureDraft(
     val version: Long,
     val form: CaptureForm,
     val originalExplanation: String?,
+    val isSpeech: Boolean = false,
+    val previewReady: Boolean = originalExplanation != null,
 )
 
-internal data class CaptureDraftSummary(val id: String, val label: String, val previewReady: Boolean)
+internal data class CaptureDraftSummary(
+    val id: String,
+    val label: String,
+    val previewReady: Boolean,
+    val speechIncomplete: Boolean = false,
+)
 
 internal enum class CaptureValidationProblem {
     EXPLANATION_REQUIRED,
@@ -42,6 +49,7 @@ internal interface TypedCaptureStore {
     suspend fun listDrafts(): List<CaptureDraftSummary>
     suspend fun loadDraft(id: String): SavedCaptureDraft?
     suspend fun save(id: String, expectedVersion: Long?, form: CaptureForm): SavedCaptureDraft?
+    suspend fun saveSpeech(id: String, expectedVersion: Long?, text: String, final: Boolean): SavedCaptureDraft?
     suspend fun preparePreview(id: String, expectedVersion: Long): SavedCaptureDraft?
     suspend fun approve(id: String, expectedVersion: Long): String?
     suspend fun discard(id: String, expectedVersion: Long): WriteResult
@@ -54,27 +62,24 @@ internal class TypedCaptureRepository(
     private val dao = database.learningDao()
     private val learning = LearningRepository(database)
 
-    override suspend fun listDrafts(): List<CaptureDraftSummary> = database.withTransaction {
-        val draftsWithQuestions = dao.draftIdsWithQuestions().toSet()
-        dao.typedDrafts().map { draft ->
+    override suspend fun listDrafts(): List<CaptureDraftSummary> =
+        dao.captureDraftRows().map { draft ->
             val label = draft.proposalTitle?.takeUnless(String::isBlank) ?: draft.text
             CaptureDraftSummary(
                 draft.id,
                 label.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty(),
-                draft.hasProposal || draft.id in draftsWithQuestions,
+                draft.previewReady,
+                draft.speechIncomplete,
             )
         }
-    }
 
-    override suspend fun loadDraft(id: String): SavedCaptureDraft? = loadTypedDraft(id)?.toSavedDraft()
+    override suspend fun loadDraft(id: String): SavedCaptureDraft? = learning.loadDraft(id)?.toSavedDraft()
 
     override suspend fun save(id: String, expectedVersion: Long?, form: CaptureForm): SavedCaptureDraft? =
         database.withTransaction {
             if (expectedVersion == null) {
                 val captureId = captureId(id)
-                if (dao.getDraft(id) != null || dao.getCapture(captureId) != null || dao.getConcept(conceptId(id)) != null) {
-                    return@withTransaction null
-                }
+                if (!canCreate(id, captureId)) return@withTransaction null
                 validate(form)
                 requireExplanation(form.explanation)
                 require(!form.hasProposal)
@@ -85,7 +90,7 @@ internal class TypedCaptureRepository(
                 return@withTransaction checkNotNull(loadDraft(id))
             }
 
-            val current = loadTypedDraft(id) ?: return@withTransaction null
+            val current = learning.loadDraft(id) ?: return@withTransaction null
             if (current.draft.version != expectedVersion) return@withTransaction null
             val ready = current.previewReady
             val edit = if (ready) {
@@ -118,20 +123,55 @@ internal class TypedCaptureRepository(
             checkNotNull(loadDraft(id))
         }
 
+    override suspend fun saveSpeech(
+        id: String,
+        expectedVersion: Long?,
+        text: String,
+        final: Boolean,
+    ): SavedCaptureDraft? = database.withTransaction {
+        if (text.isBlank()) return@withTransaction null
+        if (!isValidLearningText(text, MAX_LEARNING_TEXT_LENGTH)) invalid(CaptureValidationProblem.LIMITS)
+
+        val captureId = captureId(id)
+        if (expectedVersion == null) {
+            if (!canCreate(id, captureId)) return@withTransaction null
+            val capture = CaptureEntity(captureId, "speech", text.takeIf { final }, clock.millis())
+            learning.createDraft(capture, DraftEntity(id, captureId, null, text))
+        } else {
+            val current = learning.loadDraft(id) ?: return@withTransaction null
+            val draft = current.draft
+            if (draft.version != expectedVersion || draft.captureId != captureId ||
+                current.capture.kind != "speech" || current.capture.originalText != null || current.previewReady ||
+                dao.getConcept(conceptId(id)) != null
+            ) {
+                return@withTransaction null
+            }
+            if (final && learning.saveFinalTranscript(captureId, text) != WriteResult.APPLIED) {
+                return@withTransaction null
+            }
+            if (final || text != draft.text) {
+                check(learning.saveDraft(draft.copy(text = text), expectedVersion, emptyList()) == WriteResult.APPLIED)
+            }
+        }
+        checkNotNull(loadDraft(id))
+    }
+
     override suspend fun preparePreview(id: String, expectedVersion: Long): SavedCaptureDraft? =
         database.withTransaction {
-            val current = loadTypedDraft(id) ?: return@withTransaction null
+            val current = learning.loadDraft(id) ?: return@withTransaction null
             val draft = current.draft
             if (draft.version != expectedVersion) return@withTransaction null
             if (current.previewReady) return@withTransaction current.toSavedDraft()
             requireExplanation(draft.text)
-            // Old or imported drafts may already have preserved an original before this flow.
-            val original = if (current.capture.id == captureId(id)) {
-                draft.text
-            } else {
-                checkNotNull(current.capture.originalText)
+            if (current.capture.kind == "typed") {
+                // Old or imported typed drafts can already have a preserved original.
+                val original = if (current.capture.id == captureId(id)) {
+                    draft.text
+                } else {
+                    checkNotNull(current.capture.originalText)
+                }
+                check(dao.freezeTypedOriginal(id, expectedVersion, original) == 1)
             }
-            check(dao.freezeTypedOriginal(id, expectedVersion, original) == 1)
             val proposal = draft.copy(proposalTitle = "", proposalBody = draft.text)
             check(learning.saveDraft(proposal, expectedVersion, emptyList()) == WriteResult.APPLIED)
             checkNotNull(loadDraft(id))
@@ -140,9 +180,8 @@ internal class TypedCaptureRepository(
     override suspend fun approve(id: String, expectedVersion: Long): String? = database.withTransaction {
         val conceptId = conceptId(id)
         val revisionId = stableId("revision", id)
-        val current = loadTypedDraft(id)
+        val current = learning.loadDraft(id)
         if (current == null) {
-            if (dao.getDraft(id) != null) return@withTransaction null
             // Retry after a committed approval whose result never reached the screen.
             val revision = dao.getConceptRevision(revisionId)
             return@withTransaction conceptId.takeIf {
@@ -184,13 +223,11 @@ internal class TypedCaptureRepository(
         if (learning.approveDraft(approval) == WriteResult.APPLIED) conceptId else null
     }
 
-    override suspend fun discard(id: String, expectedVersion: Long): WriteResult = database.withTransaction {
-        if (loadTypedDraft(id) == null) return@withTransaction WriteResult.STALE
+    override suspend fun discard(id: String, expectedVersion: Long): WriteResult =
         learning.discardDraft(id, expectedVersion)
-    }
 
-    private suspend fun loadTypedDraft(id: String): DraftSnapshot? =
-        learning.loadDraft(id)?.takeIf { it.capture.kind == "typed" }
+    private suspend fun canCreate(id: String, captureId: String): Boolean =
+        dao.getDraft(id) == null && dao.getCapture(captureId) == null && dao.getConcept(conceptId(id)) == null
 
     private val DraftEntity.hasProposal: Boolean
         get() = proposalTitle != null || proposalBody != null
@@ -213,7 +250,9 @@ internal class TypedCaptureRepository(
             noteBody = draft.proposalBody,
             questions = questions.map { CaptureQuestion(it.prompt, it.answer) },
         ),
-        originalExplanation = capture.originalText.takeIf { previewReady },
+        originalExplanation = capture.originalText.takeIf { previewReady || capture.kind == "speech" },
+        isSpeech = capture.kind == "speech",
+        previewReady = previewReady,
     )
 
     private fun CaptureForm.source(id: String): SourceEntity? =

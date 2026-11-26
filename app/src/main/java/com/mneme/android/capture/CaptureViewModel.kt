@@ -31,6 +31,11 @@ internal data class CaptureViewState(
     val draftId: String? = null,
     val form: CaptureForm = CaptureForm(),
     val originalExplanation: String? = null,
+    val isSpeech: Boolean = false,
+    val previewReady: Boolean = false,
+    val speechSaving: Boolean = false,
+    val speechSaveFailed: Boolean = false,
+    val unsavedSpeechText: String? = null,
     val loading: Boolean = true,
     val working: Boolean = false,
     val saveState: CaptureSaveState = CaptureSaveState.NOT_SAVED,
@@ -52,13 +57,96 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     private var action: Job? = null
     private var editorGeneration = 0L
     private var failedOpenId: String? = null
+    private var speechDraft: SpeechDraft? = null
+    private var speechWrite: Job? = null
+    private var lastSpeechAttemptId: String? = null
+
+    private data class Transcript(val text: String, val final: Boolean)
+
+    private class SpeechDraft(val id: String) {
+        var queued: Transcript? = null
+        var saved: SavedCaptureDraft? = null
+        var finished: Boolean = false
+    }
+
+    fun beginSpeechDraft(attemptId: String) {
+        if (state.page != CapturePage.DRAFTS || state.working || speechDraft != null ||
+            lastSpeechAttemptId == attemptId
+        ) return
+        lastSpeechAttemptId = attemptId
+        speechDraft = SpeechDraft(attemptId)
+    }
+
+    fun receiveSpeechTranscript(attemptId: String, text: String, final: Boolean) {
+        if (text.isBlank()) return
+        val draft = speechDraft ?: return
+        if (draft.id != attemptId || draft.finished) return
+        draft.queued = Transcript(text, final)
+        persistSpeech(draft)
+    }
+
+    fun finishSpeechDraft(attemptId: String) {
+        val draft = speechDraft?.takeIf { it.id == attemptId } ?: return
+        draft.finished = true
+        if (!state.speechSaving && draft.queued == null) openFinishedSpeechDraft(draft)
+    }
+
+    fun retrySpeechSave() {
+        speechDraft?.let(::persistSpeech)
+    }
+
+    fun discardUnsavedSpeech() {
+        val draft = speechDraft?.takeIf { it.finished && state.speechSaveFailed } ?: return
+        state = state.copy(speechSaveFailed = false, unsavedSpeechText = null)
+        openFinishedSpeechDraft(draft)
+    }
+
+    private fun persistSpeech(draft: SpeechDraft) {
+        if (speechWrite?.isActive == true || draft.queued == null) return
+        state = state.copy(speechSaving = true, speechSaveFailed = false, unsavedSpeechText = null, approvalReceipt = false)
+        speechWrite = viewModelScope.launch {
+            while (true) {
+                val transcript = draft.queued ?: break
+                val saved = try {
+                    writes.withLock {
+                        store.saveSpeech(draft.id, draft.saved?.version, transcript.text, transcript.final)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (draft.queued !== transcript) continue
+                    state = state.copy(speechSaving = false, speechSaveFailed = true, unsavedSpeechText = transcript.text)
+                    return@launch
+                }
+                currentCoroutineContext().ensureActive()
+                if (saved == null) {
+                    // A stale callback cannot replace a draft somebody else has edited or approved.
+                    speechDraft = null
+                    state = state.copy(speechSaving = false, problem = CaptureProblem.STALE)
+                    return@launch
+                }
+                draft.saved = saved
+                if (draft.queued === transcript) draft.queued = null
+            }
+            state = state.copy(speechSaving = false)
+            if (draft.finished) openFinishedSpeechDraft(draft)
+        }
+    }
+
+    private fun openFinishedSpeechDraft(draft: SpeechDraft) {
+        speechDraft = null
+        val saved = draft.saved ?: return
+        draftsLoad?.cancel()
+        showDraft(saved, working = false)
+    }
 
     fun enterCapture() {
         if (state.page == CapturePage.DRAFTS && !state.working) refreshDrafts()
     }
 
     fun startDraft() {
-        if (state.page != CapturePage.DRAFTS || state.working) return
+        if (state.page != CapturePage.DRAFTS || state.working || speechDraft != null) return
         draftsLoad?.cancel()
         persisted = null
         failedOpenId = null
@@ -71,7 +159,7 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
     }
 
     fun openDraft(id: String) {
-        if (state.page != CapturePage.DRAFTS || state.working) return
+        if (state.page != CapturePage.DRAFTS || state.working || speechDraft != null) return
         draftsLoad?.cancel()
         failedOpenId = id
         state = state.copy(loading = false, approvalReceipt = false)
@@ -123,6 +211,7 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
                 page = CapturePage.PREVIEW,
                 form = prepared.form,
                 originalExplanation = prepared.originalExplanation,
+                previewReady = prepared.previewReady,
                 saveState = CaptureSaveState.SAVED,
                 hasChanges = false,
             )
@@ -207,6 +296,8 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
         action?.cancel()
         draftsLoad?.cancel()
         autosave?.cancel()
+        speechWrite?.cancel()
+        speechDraft = null
         persisted = null
         failedOpenId = null
         state = CaptureViewState()
@@ -247,6 +338,8 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
             state = state.copy(
                 form = latest,
                 originalExplanation = saved.originalExplanation,
+                isSpeech = saved.isSpeech,
+                previewReady = saved.previewReady,
                 hasChanges = latest != saved.form,
                 problem = null,
                 validation = null,
@@ -292,15 +385,21 @@ internal class CaptureViewModel(private val store: TypedCaptureStore) : ViewMode
             state = state.copy(problem = CaptureProblem.MISSING)
             return
         }
+        showDraft(draft, working = true)
+    }
+
+    private fun showDraft(draft: SavedCaptureDraft, working: Boolean) {
         persisted = draft
         state = CaptureViewState(
-            page = if (draft.originalExplanation == null) CapturePage.INPUT else CapturePage.PREVIEW,
+            page = if (draft.previewReady) CapturePage.PREVIEW else CapturePage.INPUT,
             drafts = state.drafts,
             draftId = draft.id,
             form = draft.form,
             originalExplanation = draft.originalExplanation,
+            isSpeech = draft.isSpeech,
+            previewReady = draft.previewReady,
             loading = false,
-            working = true,
+            working = working,
             saveState = CaptureSaveState.SAVED,
         )
     }
