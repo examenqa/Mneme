@@ -44,10 +44,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.mneme.android.backup.BackupSettings
 import com.mneme.android.backup.BackupViewModel
+import com.mneme.android.capture.CaptureScreen
+import com.mneme.android.capture.CaptureViewModel
 import com.mneme.android.library.LibraryScreen
 import com.mneme.android.library.LibraryViewModel
 
 class MainActivity : ComponentActivity() {
+    private lateinit var capture: CaptureViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -55,19 +59,26 @@ class MainActivity : ComponentActivity() {
         val models = ViewModelProvider(this, viewModelFactory {
             initializer { LibraryViewModel(app.libraryRepository) }
             initializer { BackupViewModel(app.backupRepository) }
+            initializer { CaptureViewModel(app.captureRepository) }
         })
         val library = models[LibraryViewModel::class.java]
         val backup = models[BackupViewModel::class.java]
+        capture = models[CaptureViewModel::class.java]
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                MnemeShell(library, backup)
+                MnemeShell(capture, library, backup)
             }
         }
+    }
+
+    override fun onStop() {
+        capture.flush()
+        super.onStop()
     }
 }
 
 @Composable
-private fun MnemeShell(library: LibraryViewModel, backup: BackupViewModel) {
+private fun MnemeShell(capture: CaptureViewModel, library: LibraryViewModel, backup: BackupViewModel) {
     var destination by rememberSaveable { mutableStateOf(ShellDestination.start) }
     val backTarget = destination.backTarget
     val replacingLibrary = backup.state.libraryReplaced ||
@@ -78,7 +89,14 @@ private fun MnemeShell(library: LibraryViewModel, backup: BackupViewModel) {
     LaunchedEffect(backup.state.libraryReplaced) {
         if (backup.state.libraryReplaced) {
             library.onLibraryReplaced()
+            capture.onLibraryReplaced()
             backup.acknowledgeReplacement()
+        }
+    }
+    LaunchedEffect(capture.state.approvedConceptId) {
+        if (capture.state.approvedConceptId != null) {
+            library.retryList()
+            capture.acknowledgeApproval()
         }
     }
 
@@ -88,8 +106,16 @@ private fun MnemeShell(library: LibraryViewModel, backup: BackupViewModel) {
                 for (tab in ShellDestination.entries) {
                     NavigationBarItem(
                         selected = tab == destination,
-                        onClick = { destination = tab },
-                        enabled = !library.state.working && !replacingLibrary,
+                        onClick = {
+                            if (destination != tab) {
+                                if (destination == ShellDestination.CAPTURE) {
+                                    capture.leaveCapture { destination = tab }
+                                } else {
+                                    destination = tab
+                                }
+                            }
+                        },
+                        enabled = !capture.state.working && !library.state.working && !replacingLibrary,
                         icon = {
                             Icon(painterResource(tab.icon), contentDescription = null)
                         },
@@ -104,6 +130,10 @@ private fun MnemeShell(library: LibraryViewModel, backup: BackupViewModel) {
         Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
             key(destination) {
                 when (destination) {
+                    ShellDestination.CAPTURE -> CaptureScreen(
+                        capture,
+                        Modifier.widthIn(max = 560.dp).fillMaxSize(),
+                    )
                     ShellDestination.LIBRARY -> LibraryScreen(
                         library,
                         Modifier.widthIn(max = 560.dp).fillMaxSize(),

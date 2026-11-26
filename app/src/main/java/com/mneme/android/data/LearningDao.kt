@@ -40,11 +40,34 @@ interface LearningDao {
     """)
     suspend fun drafts(): List<DraftEntity>
 
+    @Query("""
+        SELECT drafts.* FROM drafts INNER JOIN captures ON captures.id = drafts.captureId
+        WHERE captures.kind = 'typed'
+        ORDER BY captures.createdAt DESC, drafts.id
+    """)
+    suspend fun typedDrafts(): List<DraftEntity>
+
+    @Query("SELECT DISTINCT draftId FROM draft_questions")
+    suspend fun draftIdsWithQuestions(): List<String>
+
     @Query("SELECT * FROM draft_questions WHERE draftId = :draftId ORDER BY position")
     suspend fun draftQuestions(draftId: String): List<DraftQuestionEntity>
 
     @Query("UPDATE captures SET originalText = :text WHERE id = :captureId AND originalText IS NULL")
     suspend fun setOriginalText(captureId: String, text: String): Int
+
+    @Query("""
+        UPDATE captures
+        SET originalText = CASE
+            WHEN EXISTS (SELECT 1 FROM concept_revisions WHERE captureId = captures.id)
+            THEN originalText ELSE :text
+        END
+        WHERE kind = 'typed' AND id = (
+            SELECT captureId FROM drafts WHERE id = :draftId AND version = :expectedVersion
+            AND proposalTitle IS NULL AND proposalBody IS NULL
+        ) AND NOT EXISTS (SELECT 1 FROM draft_questions WHERE draftId = :draftId)
+    """)
+    suspend fun freezeTypedOriginal(draftId: String, expectedVersion: Long, text: String): Int
 
     @Update
     suspend fun updateDraft(row: DraftEntity): Int
