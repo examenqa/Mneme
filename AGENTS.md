@@ -306,6 +306,14 @@ test counts, timings, hashes, job links or successful outcomes.
   on an emulator or physical device. Record device model, Android version and actual
   results or a coverage gap. Vali owns pilot acceptance on the target phone.
 
+### Local browser checks
+
+- For local browser tests and screenshots on Vali's Windows PC, use Playwright's own
+  bundled Chromium. Do not use headless Microsoft Edge, including through the
+  `msedge` channel or an Edge executable path. It leaves blank windows behind in
+  Windows Explorer.
+- If existing test configuration uses Edge, tell Vali before changing it.
+
 ### External services
 
 - Follow recorded authorization for service accounts, access and spending. Keep live
